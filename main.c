@@ -11,12 +11,11 @@
 #include <graph.h>
 #include <draw.h>
 #include <gs_psm.h>
+#include <gif_tags.h>
 
 #define SCR_W 640
 #define SCR_H 448
-#define PI 3.14159265f
 
-// Timer hardware EE para medir FPS reales
 #define T0_COUNT (*(volatile unsigned int *)0x10000000)
 #define T0_MODE  (*(volatile unsigned int *)0x10000010)
 
@@ -25,10 +24,10 @@ static char padBuf[256] __attribute__((aligned(64)));
 typedef struct { float x, y, z; } Vec3;
 
 typedef struct {
-    float x, y, z;      // Centro en X/Z, base en Y
-    float w, h, d;      // Ancho, Alto, Profundidad
+    float x, y, z;
+    float w, h, d;
     unsigned char r, g, b;
-    int is_ramp;        // 0 = caja/escalon, 1 = rampa sube hacia +Z
+    int is_ramp;
     int hit_timer;
 } Box;
 
@@ -36,7 +35,6 @@ typedef struct {
 Box world[MAX_BOXES];
 int num_boxes = 0;
 
-// Jugador
 Vec3 pos = { 0.0f, 0.0f, -12.0f };
 Vec3 vel = { 0.0f, 0.0f, 0.0f };
 float yaw = 0.0f;
@@ -54,27 +52,24 @@ void add_box(float x, float y, float z, float w, float h, float d, u8 r, u8 g, u
 
 void build_level() {
     num_boxes = 0;
-    // Columnas y bloques de cobertura estilo Half-Life
     add_box(-6.0f, 0.0f,  0.0f, 3.0f, 3.5f, 3.0f, 180, 70,  50,  0);
     add_box( 6.0f, 0.0f,  2.0f, 3.0f, 2.0f, 3.0f, 60,  140, 200, 0);
-    add_box( 6.0f, 2.0f,  2.0f, 1.8f, 2.0f, 1.8f, 220, 170, 50,  0); // Caja apilada
-    add_box( 0.0f, 0.0f, 12.0f, 5.0f, 4.5f, 2.0f, 110, 120, 130, 0); // Muro central
+    add_box( 6.0f, 2.0f,  2.0f, 1.8f, 2.0f, 1.8f, 220, 170, 50,  0);
+    add_box( 0.0f, 0.0f, 12.0f, 5.0f, 4.5f, 2.0f, 110, 120, 130, 0);
 
-    // Escalera de 6 escalones (sube en +Z)
+    // Escalera de 6 escalones
     for (int i = 0; i < 6; i++) {
         float step_h = (i + 1) * 0.55f;
         add_box(-11.0f, 0.0f, -2.0f + i * 1.1f, 3.2f, step_h, 1.1f, 190 - i*12, 140 + i*10, 70, 0);
     }
-    // Plataforma alta al final de la escalera (para saltar y probar dano de caida)
+    // Plataforma alta
     add_box(-11.0f, 0.0f, 6.5f, 4.5f, 3.3f, 4.5f, 90, 170, 110, 0);
 
-    // Rampa larga inclinada (sube en +Z)
+    // Rampa inclinada
     add_box(11.5f, 0.0f, 2.0f, 3.8f, 3.5f, 9.0f, 200, 100, 180, 1);
-    // Plataforma conectada a la rampa
     add_box(11.5f, 0.0f, 8.5f, 3.8f, 3.5f, 4.0f, 140, 90, 190, 0);
 }
 
-// Fuente 5x7 minima para dibujar FPS y textos en pantalla
 static const u8 font5x7[][5] = {
     {0x3E,0x51,0x49,0x45,0x3E}, // 0
     {0x00,0x42,0x7F,0x40,0x00}, // 1
@@ -96,12 +91,11 @@ static const u8 font5x7[][5] = {
 
 qword_t *draw_rect_2d(qword_t *q, float x, float y, float w, float h, u8 r, u8 g, u8 b, u8 a) {
     u64 *dw = (u64 *)q;
-    PACK_GIFTAG(q, GIF_SET_TAG(1, 0, 1, GS_SET_PRIM(GS_PRIM_SPRITE, 0, 0, 0, 1, 0, 0, 0, 0), GIF_FLG_PACKED, 3),
-                GIF_REG_RGBAQ | (GIF_REG_XYZ2 << 4) | (GIF_REG_XYZ2 << 8));
-    dw += 2;
-    *dw++ = GS_SET_RGBAQ(r, g, b, a, 0x3F800000); *dw++ = 0;
-    *dw++ = GS_SET_XYZ((int)((2048.0f - SCR_W/2 + x) * 16.0f), (int)((2048.0f - SCR_H/2 + y) * 16.0f), 0xFFFFFF); *dw++ = 0;
-    *dw++ = GS_SET_XYZ((int)((2048.0f - SCR_W/2 + x + w) * 16.0f), (int)((2048.0f - SCR_H/2 + y + h) * 16.0f), 0xFFFFFF); *dw++ = 0;
+    *dw++ = GIF_SET_TAG(1, 0, 1, GS_SET_PRIM(GIF_PRIM_SPRITE, 0, 0, 0, 1, 0, 0, 0, 0), GIF_FLG_PACKED, 3);
+    *dw++ = GIF_REG_RGBAQ | (GIF_REG_XYZ2 << 4) | (GIF_REG_XYZ2 << 8);
+    *dw++ = GIF_SET_RGBAQ(r, g, b, a, 0x3F800000); *dw++ = 0;
+    *dw++ = GIF_SET_XYZ((int)((2048.0f - SCR_W/2 + x) * 16.0f), (int)((2048.0f - SCR_H/2 + y) * 16.0f), 0xFFFFFF); *dw++ = 0;
+    *dw++ = GIF_SET_XYZ((int)((2048.0f - SCR_W/2 + x + w) * 16.0f), (int)((2048.0f - SCR_H/2 + y + h) * 16.0f), 0xFFFFFF); *dw++ = 0;
     return (qword_t *)dw;
 }
 
@@ -128,25 +122,21 @@ qword_t *draw_number(qword_t *q, int num, float x, float y, float scale, u8 r, u
     return q;
 }
 
-// Proyeccion 3D a pantalla con clipping cercano
 int project(Vec3 p, Vec3 cam, float sy, float cy, float sp, float cp, float *sx, float *sy_out, float *sz_out) {
     float dx = p.x - cam.x;
     float dy = p.y - cam.y;
     float dz = p.z - cam.z;
 
-    // Rotacion Yaw (Y)
     float rx = dx * cy - dz * sy;
     float rz = dx * sy + dz * cy;
-    // Rotacion Pitch (X)
     float ry = dy * cp - rz * sp;
     float fz = dy * sp + rz * cp;
 
-    if (fz < 0.25f) return 0; // Detras de la camara
+    if (fz < 0.25f) return 0;
 
     float fov = 420.0f;
     *sx = (SCR_W * 0.5f) + (rx * fov) / fz;
     *sy_out = (SCR_H * 0.5f) - (ry * fov) / fz;
-    // Z-Buffer 24-bit invertido (mas cerca = valor Z mas grande)
     float znorm = (1.0f / fz) * 1600000.0f;
     if (znorm > 16777210.0f) znorm = 16777210.0f;
     if (znorm < 1.0f) znorm = 1.0f;
@@ -162,22 +152,20 @@ qword_t *draw_quad_3d(qword_t *q, Vec3 v0, Vec3 v1, Vec3 v2, Vec3 v3, Vec3 cam,
     if (!project(v2, cam, sy, cy, sp, cp, &x[2], &y[2], &z[2])) return q;
     if (!project(v3, cam, sy, cy, sp, cp, &x[3], &y[3], &z[3])) return q;
 
-    // Descartar si esta muy fuera de pantalla para no desbordar coordenadas GS
     for (int i = 0; i < 4; i++) {
         if (x[i] < -800 || x[i] > SCR_W + 800 || y[i] < -800 || y[i] > SCR_H + 800) return q;
     }
 
     u64 *dw = (u64 *)q;
-    PACK_GIFTAG(q, GIF_SET_TAG(4, 0, 1, GS_SET_PRIM(GS_PRIM_TRIANGLE_STRIP, 0, 0, 0, 0, 0, 0, 0, 0), GIF_FLG_PACKED, 2),
-                GIF_REG_RGBAQ | (GIF_REG_XYZ2 << 4));
-    dw += 2;
+    *dw++ = GIF_SET_TAG(4, 0, 1, GS_SET_PRIM(GIF_PRIM_TRIANGLE_STRIP, 0, 0, 0, 0, 0, 0, 0, 0), GIF_FLG_PACKED, 2);
+    *dw++ = GIF_REG_RGBAQ | (GIF_REG_XYZ2 << 4);
     int order[4] = {0, 1, 3, 2};
     for (int i = 0; i < 4; i++) {
         int idx = order[i];
-        *dw++ = GS_SET_RGBAQ(r, g, b, 0x80, 0x3F800000); *dw++ = 0;
-        *dw++ = GS_SET_XYZ((int)((2048.0f - SCR_W/2 + x[idx]) * 16.0f),
-                           (int)((2048.0f - SCR_H/2 + y[idx]) * 16.0f),
-                           (unsigned int)z[idx]);
+        *dw++ = GIF_SET_RGBAQ(r, g, b, 0x80, 0x3F800000); *dw++ = 0;
+        *dw++ = GIF_SET_XYZ((int)((2048.0f - SCR_W/2 + x[idx]) * 16.0f),
+                            (int)((2048.0f - SCR_H/2 + y[idx]) * 16.0f),
+                            (unsigned int)z[idx]);
         *dw++ = 0;
     }
     return (qword_t *)dw;
@@ -200,25 +188,19 @@ qword_t *render_box(qword_t *q, Box *bx, Vec3 cam, float sy, float cy, float sp,
     Vec3 p010 = {x0, y1_front, z0}, p110 = {x1, y1_front, z0};
     Vec3 p111 = {x1, y1_back,  z1}, p011 = {x0, y1_back,  z1};
 
-    // Techo / Rampa (luz maxima)
     q = draw_quad_3d(q, p010, p110, p111, p011, cam, sy, cy, sp, cp, r, g, b);
-    // Frente (-Z)
     if (!bx->is_ramp)
         q = draw_quad_3d(q, p000, p100, p110, p010, cam, sy, cy, sp, cp, (u8)(r*0.8f), (u8)(g*0.8f), (u8)(b*0.8f));
-    // Atras (+Z)
     q = draw_quad_3d(q, p101, p001, p011, p111, cam, sy, cy, sp, cp, (u8)(r*0.65f), (u8)(g*0.65f), (u8)(b*0.65f));
-    // Izquierda (-X)
     q = draw_quad_3d(q, p001, p000, p010, p011, cam, sy, cy, sp, cp, (u8)(r*0.72f), (u8)(g*0.72f), (u8)(b*0.72f));
-    // Derecha (+X)
     q = draw_quad_3d(q, p100, p101, p111, p110, cam, sy, cy, sp, cp, (u8)(r*0.88f), (u8)(g*0.88f), (u8)(b*0.88f));
 
     return q;
 }
 
-// Calcula altura exacta del suelo bajo el jugador (piso, cajas, escalones o rampas)
 float get_floor_height(float px, float pz, float current_y) {
     float floor_y = 0.0f;
-    float r = 0.45f; // Radio del jugador
+    float r = 0.45f;
     for (int i = 0; i < num_boxes; i++) {
         Box *b = &world[i];
         float hw = b->w * 0.5f + r;
@@ -231,7 +213,6 @@ float get_floor_height(float px, float pz, float current_y) {
                 if (t > 1.0f) t = 1.0f;
                 top_y = b->y + t * b->h;
             }
-            // Permite subir escalones automaticamente (auto-step hasta 0.65u)
             if (current_y + 0.65f >= top_y && top_y > floor_y) {
                 floor_y = top_y;
             }
@@ -240,7 +221,6 @@ float get_floor_height(float px, float pz, float current_y) {
     return floor_y;
 }
 
-// Colision horizontal contra bloques altos
 void resolve_horizontal_collisions() {
     float r = 0.45f;
     for (int i = 0; i < num_boxes; i++) {
@@ -252,7 +232,6 @@ void resolve_horizontal_collisions() {
             if (t > 1.0f) t = 1.0f;
             top_y = b->y + t * b->h;
         }
-        // Si el bloque es mas alto que el limite de escalon del jugador
         if (pos.y + 0.65f < top_y && pos.y + 1.7f > b->y) {
             float hw = b->w * 0.5f + r;
             float hd = b->d * 0.5f + r;
@@ -267,7 +246,6 @@ void resolve_horizontal_collisions() {
         }
     }
 }
-
 void shoot_ray() {
     gun_recoil = 1.0f;
     Vec3 eye = { pos.x, pos.y + 1.55f, pos.z };
