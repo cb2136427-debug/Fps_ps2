@@ -1,9 +1,7 @@
-// FPS PS2 - Version 3 MEJORADA (gsKit + libpad). Sin assets: todo es codigo.
-// Compatible 100% con PS2 fisica (uLaunchELF + ps2sdk).
-// Controles:
-//   Stick Izq = moverse | Stick Der = mirar | X = saltar | R1 / Cuadrado = disparar
-//   L1 = correr (sprint) | Circulo = agacharse | Triangulo = comer
-//   L2 / R2 = bajar / subir gravedad (Luna / Normal / Pesada) | SELECT = reiniciar
+// GTA CJ 3D PROTOTIPO - PS2 FISICA (gsKit + libpad). Sin assets: todo codigo.
+// Stick Izq = mover CJ | Stick Der = camara | X = saltar | L1 = correr
+// R1 = disparar | L2 = apuntar hombro | Circulo = pina | Cuadrado = agacharse
+// SELECT = cambiar gravedad | START = reiniciar
 #include <kernel.h>
 #include <sifrpc.h>
 #include <loadfile.h>
@@ -13,129 +11,80 @@
 #include <math.h>
 #include <stdlib.h>
 
-#define NEAR_Z      0.2f
-#define EYE_STAND   1.7f
-#define EYE_CROUCH  0.95f
-#define ARENA       40.0f
-#define MAX_SPD     6.2f
-#define SPRINT_SPD  10.2f
-#define CROUCH_SPD  3.6f
-#define DT          (1.0f / 60.0f)
-#define FOG_FAR     72.0f
-#define PR          0.4f
-#define STEP_H      0.35f
-#define TILE        8.0f
+#define NEAR_Z    0.2f
+#define ARENA     44.0f
+#define FOG_FAR   72.0f
+#define DT        (1.0f / 60.0f)
+#define PR        0.40f
+#define STEP_H    0.35f
+#define MAX_FACES 1024
+#define MAX_PARTS 40
 
-#define MAX_FACES   1024
-#define MAX_CRATES  4
-#define MAX_DRONES  4
-#define MAX_PARTS   64
-
-#define SKY_R 36
-#define SKY_G 66
-#define SKY_B 124
+#define SKY_R 45
+#define SKY_G 110
+#define SKY_B 185
 
 static char padBuf[256] __attribute__((aligned(64)));
 
 typedef struct { float x, y, z; } V3;
+typedef struct { float x, y0, z, sx, sz, h; unsigned char r, g, b; int type; } Box;
+typedef struct { V3 v[4]; float shade, distSq; unsigned char r, g, b; } Face;
+typedef struct { float x, y, z, vx, vy, vz, life; unsigned char r, g, b; } Part;
 
-enum {
-    BOX_SOLID = 0,
-    BOX_JUMPPAD,
-    BOX_HEAL,
-    BOX_LAVA
-};
+enum { B_SOLID = 0, B_JUMP, B_HEAL };
 
-typedef struct {
-    float x, y0, z, s, h;
-    unsigned char r, g, b;
-    int type;
-} Box;
-
-typedef struct {
-    float x, y, z, s, h;
-    float vx, vy, vz;
-    unsigned char r, g, b;
-} Crate;
-
-typedef struct {
-    float x, y, z, s;
-    float baseX, baseY, baseZ;
-    float phase, speed, range;
-    int hp, active;
-    float respawnT, flashT;
-} Drone;
-
-typedef struct {
-    float x, y, z;
-    float vx, vy, vz;
-    float life;
-    unsigned char r, g, b;
-} Particle;
-
-typedef struct {
-    V3 v[4];
-    float shade;
-    float distSq;
-    unsigned char r, g, b;
-} Face;
-
+// Mapa grande de pruebas estilo Grove Street (casas, techos, cajas, rampa, pads)
 static Box boxes[] = {
-    {10.0f,  0.0f,  10.0f, 1.5f, 3.0f, 200,  70,  60, BOX_SOLID},
-    {-12.0f, 0.0f,   6.0f, 1.0f, 2.0f, 200,  70,  60, BOX_SOLID},
-    {0.0f,   0.0f,  24.0f, 2.0f, 4.0f, 180, 180,  70, BOX_SOLID},
-    {-20.0f, 0.0f, -15.0f, 1.5f, 5.0f,  70, 120, 200, BOX_SOLID},
-    {18.0f,  0.0f,  -8.0f, 1.0f, 1.0f, 200,  70,  60, BOX_SOLID},
-    {25.0f,  0.0f,  20.0f, 3.0f, 6.0f, 150, 100, 200, BOX_SOLID},
-    {-28.0f, 0.0f,  18.0f, 2.0f, 2.5f,  90, 200, 150, BOX_SOLID},
-    {5.0f,   0.0f, -25.0f, 2.5f, 3.5f, 220, 140,  60, BOX_SOLID},
+    // Casas y edificios con techos para subir
+    {-16.0f, 0.0f,  14.0f, 4.5f, 4.5f, 4.2f, 180, 145, 110, B_SOLID},
+    {-16.0f, 4.2f,  14.0f, 4.8f, 4.8f, 0.6f, 110,  65,  55, B_SOLID}, // techo
+    { 18.0f, 0.0f,  16.0f, 5.0f, 4.0f, 5.0f, 165, 175, 165, B_SOLID},
+    { 18.0f, 5.0f,  16.0f, 5.3f, 4.3f, 0.6f,  95,  60,  50, B_SOLID},
+    {-18.0f, 0.0f, -14.0f, 4.0f, 5.0f, 3.6f, 195, 175, 125, B_SOLID},
+    { 18.0f, 0.0f, -16.0f, 4.5f, 4.5f, 4.8f, 145, 155, 170, B_SOLID},
 
-    // Escalera y puente flotante
-    {-6.0f,  0.0f,  -2.0f, 1.2f, 0.8f, 160, 160, 170, BOX_SOLID},
-    {-3.4f,  0.0f,  -2.0f, 1.2f, 1.6f, 160, 160, 170, BOX_SOLID},
-    {-0.8f,  0.0f,  -2.0f, 1.2f, 2.4f, 175, 175, 185, BOX_SOLID},
-    {2.5f,   2.4f,  -2.0f, 2.2f, 0.5f, 220, 160,  50, BOX_SOLID},
+    // Escalera y puente para parkour arriba de las casas
+    { -9.0f, 0.0f,  14.0f, 1.5f, 1.5f, 1.0f, 140, 140, 145, B_SOLID},
+    { -9.0f, 0.0f,  10.5f, 1.5f, 1.5f, 2.0f, 140, 140, 145, B_SOLID},
+    { -9.0f, 0.0f,   7.0f, 1.5f, 1.5f, 3.0f, 140, 140, 145, B_SOLID},
+    {-11.5f, 3.4f,  14.0f, 2.2f, 1.6f, 0.5f, 210, 150,  60, B_SOLID},
 
-    // Zonas interactivas (Trampolin, Curacion, Lava)
-    {14.0f,  0.0f,   2.0f, 1.6f, 0.25f,  30, 210, 240, BOX_JUMPPAD},
-    {-16.0f, 0.0f,  -6.0f, 2.0f, 0.18f,  40, 220,  90, BOX_HEAL},
-    {-16.0f, 0.0f, -13.0f, 2.5f, 0.15f, 235,  55,  25, BOX_LAVA},
+    // Cajas y obstaculos en la calle
+    {  5.0f, 0.0f,   4.0f, 1.2f, 1.2f, 1.4f, 165, 110,  55, B_SOLID},
+    {  7.6f, 0.0f,   4.0f, 1.1f, 1.1f, 0.9f, 165, 110,  55, B_SOLID},
+    { -5.0f, 0.0f,  -6.0f, 1.4f, 1.4f, 1.8f, 165, 110,  55, B_SOLID},
+    {  0.0f, 0.0f,  26.0f, 6.0f, 2.0f, 3.5f, 130, 135, 140, B_SOLID}, // muro fondo
+    {  0.0f, 0.0f, -28.0f, 6.0f, 2.0f, 3.5f, 130, 135, 140, B_SOLID},
+
+    // Zonas de prueba (Trampolin celeste y Curacion verde)
+    {  8.0f, 0.0f,  -6.0f, 1.6f, 1.6f, 0.2f,  35, 215, 245, B_JUMP},
+    { -6.0f, 0.0f,   4.0f, 1.8f, 1.8f, 0.2f,  45, 220,  90, B_HEAL},
 };
 #define NBOX ((int)(sizeof(boxes) / sizeof(boxes[0])))
 
-static Crate crates[MAX_CRATES];
-static Drone drones[MAX_DRONES];
-static Particle parts[MAX_PARTS];
 static Face faces[MAX_FACES];
+static Part parts[MAX_PARTS];
 static int nfaces = 0;
-
 static GSGLOBAL *gs;
-static float camX = 0.0f, camY = 1.7f, camZ = -12.0f, yaw = 0.0f, pitch = 0.0f;
-static float vx = 0.0f, vz = 0.0f, vy = 0.0f, footY = 0.0f;
-static float curEyeH = EYE_STAND;
-static int crouching = 0;
 
-static float sinY = 0.0f, cosY = 1.0f, sinP = 0.0f, cosP = 1.0f, focal = 320.0f;
-static float hp = 100.0f, hunger = 100.0f, stamina = 100.0f;
+// Estado de CJ y camara en 3a persona
+static float cjX = 0.0f, cjY = 0.0f, cjZ = -14.0f;
+static float cjVx = 0.0f, cjVy = 0.0f, cjVz = 0.0f;
+static float cjYaw = 0.0f, walkCycle = 0.0f, punchT = 0.0f, aimT = 0.0f;
+static int crouch = 0, onGround = 1;
 
-static const float gravModes[3] = { 8.5f, 22.0f, 36.0f };
-static const float jumpModes[3] = { 6.0f,  7.8f, 10.2f };
-static int gravIdx = 1;
+static float camX = 0.0f, camY = 3.0f, camZ = -18.0f;
+static float camYaw = 0.0f, camPitch = -0.25f;
+static float sinCY = 0.0f, cosCY = 1.0f, sinCP = 0.0f, cosCP = 1.0f, focal = 320.0f;
 
-static int kills = 0;
-static int padNeedsInit = 0;
-
-static float fireCd = 0.0f;
-static float recoil = 0.0f;
-static float muzzleT = 0.0f;
-static float hitmarkT = 0.0f;
-static float dmgFlashT = 0.0f;
-static float lavaTickT = 0.0f;
-static float walkBob = 0.0f;
+static float hp = 100.0f, stam = 100.0f;
+static const float gravs[3] = { 9.0f, 22.0f, 36.0f };
+static const float jumps[3] = { 6.5f,  8.0f, 10.2f };
+static int gravIdx = 1, padNeedsInit = 0;
 
 static int tracerOn = 0;
-static V3 tracerA, tracerB;
-static float tracerT = 0.0f;
+static V3 trA, trB;
+static float trT = 0.0f, fireCd = 0.0f;
 
 static u64 col(int r, int g, int b)
 {
@@ -148,18 +97,13 @@ static u64 col(int r, int g, int b)
     return GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00);
 }
 
-static V3 v3(float x, float y, float z)
-{
-    V3 r = {x, y, z};
-    return r;
-}
+static V3 v3(float x, float y, float z) { V3 r = {x, y, z}; return r; }
 
 static void pad_wait(void)
 {
     int s;
-    do {
-        s = padGetState(0, 0);
-    } while (s != PAD_STATE_STABLE && s != PAD_STATE_FINDCTP1 && s != PAD_STATE_DISCONN);
+    do { s = padGetState(0, 0); }
+    while (s != PAD_STATE_STABLE && s != PAD_STATE_FINDCTP1 && s != PAD_STATE_DISCONN);
 }
 
 static void pad_start(void)
@@ -173,74 +117,32 @@ static void pad_start(void)
     pad_wait();
 }
 
-static void init_world(void)
-{
-    crates[0] = (Crate){ 3.5f, 0.0f, -8.0f, 0.65f, 1.3f, 0, 0, 0, 185, 130, 65};
-    crates[1] = (Crate){ 6.0f, 0.0f, -5.0f, 0.65f, 1.3f, 0, 0, 0, 185, 130, 65};
-    crates[2] = (Crate){-2.5f, 0.0f, -9.0f, 0.65f, 1.3f, 0, 0, 0, 175, 115, 55};
-    crates[3] = (Crate){ 8.0f, 0.0f,  4.0f, 0.75f, 1.5f, 0, 0, 0, 195, 140, 70};
-
-    drones[0] = (Drone){ 0.0f, 2.2f,   6.0f, 0.65f,  0.0f, 2.2f,  6.0f, 0.0f, 1.6f, 6.0f, 3, 1, 0, 0};
-    drones[1] = (Drone){-8.0f, 3.0f,  14.0f, 0.70f, -8.0f, 3.0f, 14.0f, 1.5f, 1.9f, 5.5f, 3, 1, 0, 0};
-    drones[2] = (Drone){12.0f, 2.5f, -14.0f, 0.65f, 12.0f, 2.5f,-14.0f, 3.1f, 2.1f, 5.0f, 3, 1, 0, 0};
-    drones[3] = (Drone){18.0f, 4.2f,   8.0f, 0.75f, 18.0f, 4.2f,  8.0f, 4.4f, 1.4f, 7.0f, 3, 1, 0, 0};
-
-    for (int i = 0; i < MAX_PARTS; i++) {
-        parts[i].life = 0.0f;
-    }
-}
-
-static void respawn(void)
-{
-    camX = 0.0f;
-    camZ = -12.0f;
-    footY = 0.0f;
-    vx = 0.0f;
-    vz = 0.0f;
-    vy = 0.0f;
-    yaw = 0.0f;
-    pitch = 0.0f;
-    crouching = 0;
-    curEyeH = EYE_STAND;
-    hp = 100.0f;
-    hunger = 100.0f;
-    stamina = 100.0f;
-    dmgFlashT = 0.0f;
-}
-
 static V3 to_cam(V3 p)
 {
     float dx = p.x - camX, dy = p.y - camY, dz = p.z - camZ;
-    float cx = dx * cosY - dz * sinY;
-    float cz = dx * sinY + dz * cosY;
-    V3 r;
-    r.x = cx;
-    r.y = dy * cosP - cz * sinP;
-    r.z = dy * sinP + cz * cosP;
+    float cx = dx * cosCY - dz * sinCY;
+    float cz = dx * sinCY + dz * cosCY;
+    V3 r = { cx, dy * cosCP - cz * sinCP, dy * sinCP + cz * cosCP };
     return r;
 }
 
-static int clip_plane(const V3 *in, int n, V3 *out, int plane, float limX, float limY)
+static int clip_plane(const V3 *in, int n, V3 *out, int pl, float lx, float ly)
 {
-    if (n <= 0) return 0;
     int m = 0;
     for (int i = 0; i < n; i++) {
-        V3 a = in[i];
-        V3 b = in[(i + 1) % n];
+        V3 a = in[i], b = in[(i + 1) % n];
         float da = 0.0f, db = 0.0f;
+        if (pl == 0)      { da = a.z - NEAR_Z;     db = b.z - NEAR_Z; }
+        else if (pl == 1) { da = a.x + a.z * lx;   db = b.x + b.z * lx; }
+        else if (pl == 2) { da = a.z * lx - a.x;   db = b.z * lx - b.x; }
+        else if (pl == 3) { da = a.y + a.z * ly;   db = b.y + b.z * ly; }
+        else              { da = a.z * ly - a.y;   db = b.z * ly - b.y; }
 
-        if (plane == 0)      { da = a.z - NEAR_Z;       db = b.z - NEAR_Z; }
-        else if (plane == 1) { da = a.x + a.z * limX;   db = b.x + b.z * limX; }
-        else if (plane == 2) { da = a.z * limX - a.x;   db = b.z * limX - b.x; }
-        else if (plane == 3) { da = a.y + a.z * limY;   db = b.y + b.z * limY; }
-        else                 { da = a.z * limY - a.y;   db = b.z * limY - b.y; }
-
-        int ain = (da >= 0.0f);
-        int bin = (db >= 0.0f);
-        if (ain && m < 15) out[m++] = a;
-        if (ain != bin && m < 15) {
-            float denom = da - db;
-            float t = (fabsf(denom) > 1e-6f) ? (da / denom) : 0.0f;
+        int ai = (da >= 0.0f), bi = (db >= 0.0f);
+        if (ai && m < 15) out[m++] = a;
+        if (ai != bi && m < 15) {
+            float den = da - db;
+            float t = (fabsf(den) > 1e-6f) ? (da / den) : 0.0f;
             if (t < 0.0f) t = 0.0f;
             if (t > 1.0f) t = 1.0f;
             out[m++] = v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
@@ -249,55 +151,36 @@ static int clip_plane(const V3 *in, int n, V3 *out, int plane, float limX, float
     return m;
 }
 
-static void draw_cam_poly(const V3 *c, int n, float shade, int r, int g, int b, int useFog)
+static void draw_poly(const V3 *w, float shade, int r, int g, int b)
 {
-    V3 bufA[16], bufB[16];
+    V3 A[16], B[16];
     float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
-    float limX = (hw / focal) * 1.05f;
-    float limY = (hh / focal) * 1.05f;
+    float lx = (hw / focal) * 1.05f, ly = (hh / focal) * 1.05f;
+    for (int i = 0; i < 4; i++) A[i] = to_cam(w[i]);
 
-    for (int i = 0; i < n; i++) bufA[i] = c[i];
-    int m = clip_plane(bufA, n, bufB, 0, limX, limY);
-    m = clip_plane(bufB, m, bufA, 1, limX, limY);
-    m = clip_plane(bufA, m, bufB, 2, limX, limY);
-    m = clip_plane(bufB, m, bufA, 3, limX, limY);
-    m = clip_plane(bufA, m, bufB, 4, limX, limY);
+    int m = clip_plane(A, 4, B, 0, lx, ly);
+    m = clip_plane(B, m, A, 1, lx, ly);
+    m = clip_plane(A, m, B, 2, lx, ly);
+    m = clip_plane(B, m, A, 3, lx, ly);
+    m = clip_plane(A, m, B, 4, lx, ly);
     if (m < 3) return;
 
-    float rr = r * shade, gg = g * shade, bl = b * shade;
-    int fr, fg, fb;
-    if (useFog) {
-        float d = 0.0f;
-        for (int i = 0; i < m; i++) d += bufB[i].z;
-        d /= m;
-        float f = 1.0f - d / FOG_FAR;
-        if (f < 0.0f) f = 0.0f;
-        if (f > 1.0f) f = 1.0f;
-        fr = (int)(SKY_R + (rr - SKY_R) * f);
-        fg = (int)(SKY_G + (gg - SKY_G) * f);
-        fb = (int)(SKY_B + (bl - SKY_B) * f);
-    } else {
-        fr = (int)rr;
-        fg = (int)gg;
-        fb = (int)bl;
-    }
+    float d = 0.0f;
+    for (int i = 0; i < m; i++) d += B[i].z;
+    float f = 1.0f - (d / m) / FOG_FAR;
+    if (f < 0.0f) f = 0.0f;
+    if (f > 1.0f) f = 1.0f;
 
-    u64 color = col(fr, fg, fb);
+    u64 c = col((int)(SKY_R + (r * shade - SKY_R) * f),
+                (int)(SKY_G + (g * shade - SKY_G) * f),
+                (int)(SKY_B + (b * shade - SKY_B) * f));
     float sx[16], sy[16];
     for (int i = 0; i < m; i++) {
-        sx[i] = hw + (bufB[i].x / bufB[i].z) * focal;
-        sy[i] = hh - (bufB[i].y / bufB[i].z) * focal;
+        sx[i] = hw + (B[i].x / B[i].z) * focal;
+        sy[i] = hh - (B[i].y / B[i].z) * focal;
     }
-    for (int i = 1; i < m - 1; i++) {
-        gsKit_prim_triangle(gs, sx[0], sy[0], sx[i], sy[i], sx[i + 1], sy[i + 1], 0, color);
-    }
-}
-
-static void draw_poly(const V3 *w, int n, float shade, int r, int g, int b)
-{
-    V3 c[4];
-    for (int i = 0; i < n; i++) c[i] = to_cam(w[i]);
-    draw_cam_poly(c, n, shade, r, g, b, 1);
+    for (int i = 1; i < m - 1; i++)
+        gsKit_prim_triangle(gs, sx[0], sy[0], sx[i], sy[i], sx[i + 1], sy[i + 1], 0, c);
 }
 
 static int cmp_faces(const void *a, const void *b)
@@ -306,313 +189,317 @@ static int cmp_faces(const void *a, const void *b)
     return (da < db) - (da > db);
 }
 
-static void add_face(V3 p0, V3 p1, V3 p2, V3 p3, V3 n, float shade, int r, int g, int b)
+static void push_face(V3 p0, V3 p1, V3 p2, V3 p3, V3 n, float shade, int r, int g, int b)
 {
     if (nfaces >= MAX_FACES) return;
-    V3 ctr = {(p0.x + p2.x) * 0.5f, (p0.y + p2.y) * 0.5f, (p0.z + p2.z) * 0.5f};
+    V3 ctr = v3((p0.x + p2.x) * 0.5f, (p0.y + p2.y) * 0.5f, (p0.z + p2.z) * 0.5f);
     float dx = camX - ctr.x, dy = camY - ctr.y, dz = camZ - ctr.z;
     if (dx * n.x + dy * n.y + dz * n.z <= 0.0f) return;
-
     Face *f = &faces[nfaces++];
     f->v[0] = p0; f->v[1] = p1; f->v[2] = p2; f->v[3] = p3;
     f->shade = shade;
-    f->r = (unsigned char)r;
-    f->g = (unsigned char)g;
-    f->b = (unsigned char)b;
+    f->r = (unsigned char)r; f->g = (unsigned char)g; f->b = (unsigned char)b;
     f->distSq = dx * dx + dy * dy + dz * dz;
 }
 
-static void add_aabb_faces(float x, float y0, float z, float s, float y1, int r, int g, int b, int drawBottom)
+static void add_aabb(float x, float y0, float z, float sx, float sz, float y1, int r, int g, int b, int bot)
 {
-    add_face(v3(x - s, y1, z - s), v3(x + s, y1, z - s), v3(x + s, y1, z + s), v3(x - s, y1, z + s), v3(0, 1, 0), 1.0f, r, g, b);
-    if (drawBottom)
-        add_face(v3(x - s, y0, z + s), v3(x + s, y0, z + s), v3(x + s, y0, z - s), v3(x - s, y0, z - s), v3(0, -1, 0), 0.5f, r, g, b);
-    add_face(v3(x + s, y0, z - s), v3(x + s, y0, z + s), v3(x + s, y1, z + s), v3(x + s, y1, z - s), v3(1, 0, 0), 0.65f, r, g, b);
-    add_face(v3(x - s, y0, z + s), v3(x - s, y0, z - s), v3(x - s, y1, z - s), v3(x - s, y1, z + s), v3(-1, 0, 0), 0.65f, r, g, b);
-    add_face(v3(x + s, y0, z + s), v3(x - s, y0, z + s), v3(x - s, y1, z + s), v3(x + s, y1, z + s), v3(0, 0, 1), 0.8f, r, g, b);
-    add_face(v3(x - s, y0, z - s), v3(x + s, y0, z - s), v3(x + s, y1, z - s), v3(x - s, y1, z - s), v3(0, 0, -1), 0.8f, r, g, b);
+    float dx = x - camX, dz = z - camZ;
+    if (dx * dx + dz * dz > (FOG_FAR + sx + sz) * (FOG_FAR + sx + sz)) return;
+    push_face(v3(x - sx, y1, z - sz), v3(x + sx, y1, z - sz), v3(x + sx, y1, z + sz), v3(x - sx, y1, z + sz), v3(0, 1, 0), 1.0f, r, g, b);
+    if (bot) push_face(v3(x - sx, y0, z + sz), v3(x + sx, y0, z + sz), v3(x + sx, y0, z - sz), v3(x - sx, y0, z - sz), v3(0, -1, 0), 0.5f, r, g, b);
+    push_face(v3(x + sx, y0, z - sz), v3(x + sx, y0, z + sz), v3(x + sx, y1, z + sz), v3(x + sx, y1, z - sz), v3(1, 0, 0), 0.68f, r, g, b);
+    push_face(v3(x - sx, y0, z + sz), v3(x - sx, y0, z - sz), v3(x - sx, y1, z - sz), v3(x - sx, y1, z + sz), v3(-1, 0, 0), 0.68f, r, g, b);
+    push_face(v3(x + sx, y0, z + sz), v3(x - sx, y0, z + sz), v3(x - sx, y1, z + sz), v3(x + sx, y1, z + sz), v3(0, 0, 1), 0.85f, r, g, b);
+    push_face(v3(x - sx, y0, z - sz), v3(x + sx, y0, z - sz), v3(x + sx, y1, z - sz), v3(x - sx, y1, z - sz), v3(0, 0, -1), 0.85f, r, g, b);
 }
 
-static float dead(float v)
+// Caja articulada para dibujar a CJ (pivote en articulacion + rotacion limbPitch y yaw)
+static void add_limb(V3 piv, V3 off, V3 sz, float pitchX, float yawY, int r, int g, int b)
 {
-    return (fabsf(v) < 0.2f) ? 0.0f : v;
-}
+    float sp = sinf(pitchX), cp = cosf(pitchX);
+    float sy = sinf(yawY),   cy = cosf(yawY);
 
-static void spawn_sparks(float x, float y, float z, int count, int r, int g, int b)
-{
-    for (int i = 0; i < MAX_PARTS && count > 0; i++) {
-        if (parts[i].life <= 0.0f) {
-            parts[i].x = x;
-            parts[i].y = y;
-            parts[i].z = z;
-            parts[i].vx = ((rand() % 200) - 100) * 0.07f;
-            parts[i].vy = (rand() % 100) * 0.08f + 1.5f;
-            parts[i].vz = ((rand() % 200) - 100) * 0.07f;
-            parts[i].life = 0.35f + (rand() % 25) * 0.01f;
-            parts[i].r = (unsigned char)r;
-            parts[i].g = (unsigned char)g;
-            parts[i].b = (unsigned char)b;
-            count--;
-        }
+    V3 pts[8];
+    for (int i = 0; i < 8; i++) {
+        float ax = off.x + ((i & 1) ? sz.x : -sz.x);
+        float ay = off.y + ((i & 2) ? sz.y : -sz.y);
+        float az = off.z + ((i & 4) ? sz.z : -sz.z);
+
+        float by = ay * cp + az * sp;
+        float bz = -ay * sp + az * cp;
+        pts[i] = v3(piv.x + ax * cy + bz * sy, piv.y + by, piv.z - ax * sy + bz * cy);
+    }
+
+    static const int q[6][4] = {
+        {2,3,7,6}, {4,5,1,0}, {1,5,7,3}, {4,0,2,6}, {5,4,6,7}, {0,1,3,2}
+    };
+    static const float ln[6][3] = {
+        {0,1,0}, {0,-1,0}, {1,0,0}, {-1,0,0}, {0,0,1}, {0,0,-1}
+    };
+    static const float sh[6] = {1.0f, 0.55f, 0.72f, 0.72f, 0.88f, 0.80f};
+
+    for (int f = 0; f < 6; f++) {
+        float nx = ln[f][0], ny = ln[f][1], nz = ln[f][2];
+        float ny2 = ny * cp + nz * sp, nz2 = -ny * sp + nz * cp;
+        V3 wn = v3(nx * cy + nz2 * sy, ny2, -nx * sy + nz2 * cy);
+        push_face(pts[q[f][0]], pts[q[f][1]], pts[q[f][2]], pts[q[f][3]], wn, sh[f], r, g, b);
     }
 }
 
-static float ray_box(V3 orig, V3 dir, float minx, float maxx, float miny, float maxy, float minz, float maxz)
+// =========================================================
+// MODELO 3D ARTICULADO DE CJ (MUSCULOSA BLANCA + JEANS)
+// =========================================================
+static void draw_cj(void)
+{
+    float spd = sqrtf(cjVx * cjVx + cjVz * cjVz);
+    float legAng = onGround ? sinf(walkCycle) * (spd * 0.085f) : 0.45f;
+    float armAng = onGround ? -legAng * 0.9f : -0.5f;
+    float rightArmPitch = armAng;
+
+    if (punchT > 0.0f) rightArmPitch = 1.55f;
+    else if (aimT > 0.0f) rightArmPitch = 1.48f + camPitch;
+
+    float sq = crouch ? 0.65f : 1.0f;
+    float hipY = cjY + 0.76f * sq;
+    float torsoY = cjY + 1.06f * sq;
+    float shY = cjY + 1.28f * sq;
+    float headY = cjY + 1.52f * sq;
+    float sy = sinf(cjYaw), cy = cosf(cjYaw);
+
+    #define JOINT(lx, jy, lz) v3(cjX + (lx)*cy + (lz)*sy, jy, cjZ - (lx)*sy + (lz)*cy)
+
+    // Piernas (Jeans azules) y Zapatillas blancas
+    add_limb(JOINT(-0.12f, hipY, 0), v3(0, -0.28f * sq, 0), v3(0.09f, 0.28f * sq, 0.09f),  legAng, cjYaw, 40, 76, 145);
+    add_limb(JOINT( 0.12f, hipY, 0), v3(0, -0.28f * sq, 0), v3(0.09f, 0.28f * sq, 0.09f), -legAng, cjYaw, 40, 76, 145);
+    add_limb(JOINT(-0.12f, hipY, 0), v3(0, -0.64f * sq, 0.04f), v3(0.095f, 0.08f, 0.14f),  legAng, cjYaw, 235, 235, 240);
+    add_limb(JOINT( 0.12f, hipY, 0), v3(0, -0.64f * sq, 0.04f), v3(0.095f, 0.08f, 0.14f), -legAng, cjYaw, 235, 235, 240);
+
+    // Cinturon y Torso (Musculosa blanca + hombros piel)
+    add_limb(JOINT(0, hipY, 0), v3(0, 0.04f, 0), v3(0.22f, 0.06f, 0.12f), 0, cjYaw, 30, 30, 35);
+    add_limb(JOINT(0, torsoY, 0), v3(0, 0.02f, 0), v3(0.22f, 0.24f * sq, 0.12f), 0, cjYaw, 242, 242, 246);
+
+    // Cabeza, pelo corto y lentes oscuros de CJ
+    add_limb(JOINT(0, headY, 0), v3(0, 0.0f, 0), v3(0.14f, 0.15f, 0.14f), 0, cjYaw, 140, 86, 54);
+    add_limb(JOINT(0, headY, 0), v3(0, 0.12f, -0.01f), v3(0.145f, 0.055f, 0.145f), 0, cjYaw, 24, 20, 18);
+    add_limb(JOINT(0, headY, 0), v3(0, 0.03f, 0.13f), v3(0.11f, 0.035f, 0.03f), 0, cjYaw, 18, 18, 22);
+
+    // Brazos (piel marron oscuro) + Pistola 9mm cuando apunta/dispara
+    add_limb(JOINT(-0.29f, shY, 0), v3(0, -0.24f * sq, 0), v3(0.075f, 0.24f * sq, 0.075f), -armAng, cjYaw, 132, 80, 50);
+    add_limb(JOINT( 0.29f, shY, 0), v3(0, -0.24f * sq, 0), v3(0.075f, 0.24f * sq, 0.075f), rightArmPitch, cjYaw, 132, 80, 50);
+    if (aimT > 0.0f) {
+        add_limb(JOINT(0.29f, shY, 0), v3(0, -0.52f * sq, 0.08f), v3(0.04f, 0.05f, 0.12f), rightArmPitch, cjYaw, 40, 42, 46);
+    }
+    #undef JOINT
+}
+
+static float ray_box(V3 o, V3 d, float minx, float maxx, float miny, float maxy, float minz, float maxz)
 {
     float tmin = 0.0f, tmax = 90.0f;
-
-    if (fabsf(dir.x) < 1e-6f) {
-        if (orig.x < minx || orig.x > maxx) return -1.0f;
-    } else {
-        float inv = 1.0f / dir.x;
-        float t1 = (minx - orig.x) * inv;
-        float t2 = (maxx - orig.x) * inv;
-        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tmin) tmin = t1;
-        if (t2 < tmax) tmax = t2;
-        if (tmin > tmax) return -1.0f;
+    float *ov = &o.x, *dv = &d.x;
+    float mn[3] = {minx, miny, minz}, mx[3] = {maxx, maxy, maxz};
+    for (int i = 0; i < 3; i++) {
+        if (fabsf(dv[i]) < 1e-6f) {
+            if (ov[i] < mn[i] || ov[i] > mx[i]) return -1.0f;
+        } else {
+            float inv = 1.0f / dv[i];
+            float t1 = (mn[i] - ov[i]) * inv, t2 = (mx[i] - ov[i]) * inv;
+            if (t1 > t2) { float t = t1; t1 = t2; t2 = t; }
+            if (t1 > tmin) tmin = t1;
+            if (t2 < tmax) tmax = t2;
+            if (tmin > tmax) return -1.0f;
+        }
     }
-
-    if (fabsf(dir.y) < 1e-6f) {
-        if (orig.y < miny || orig.y > maxy) return -1.0f;
-    } else {
-        float inv = 1.0f / dir.y;
-        float t1 = (miny - orig.y) * inv;
-        float t2 = (maxy - orig.y) * inv;
-        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tmin) tmin = t1;
-        if (t2 < tmax) tmax = t2;
-        if (tmin > tmax) return -1.0f;
-    }
-
-    if (fabsf(dir.z) < 1e-6f) {
-        if (orig.z < minz || orig.z > maxz) return -1.0f;
-    } else {
-        float inv = 1.0f / dir.z;
-        float t1 = (minz - orig.z) * inv;
-        float t2 = (maxz - orig.z) * inv;
-        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tmin) tmin = t1;
-        if (t2 < tmax) tmax = t2;
-        if (tmin > tmax) return -1.0f;
-    }
-
     return (tmin > 0.0f) ? tmin : -1.0f;
 }
 
-static void shoot(void)
+static void spawn_sparks(float x, float y, float z, int n)
 {
-    fireCd = 0.18f;
-    recoil = 0.09f;
-    muzzleT = 0.05f;
-
-    V3 orig = v3(camX, camY, camZ);
-    V3 dir  = v3(sinY * cosP, sinP, cosY * cosP);
-
-    float bestT = 80.0f;
-    int hitKind = 0;
-    int hitIdx = -1;
-
-    if (dir.y < -1e-4f) {
-        float tf = -orig.y / dir.y;
-        if (tf > 0.0f && tf < bestT) bestT = tf;
-    }
-
-    for (int i = 0; i < NBOX; i++) {
-        const Box *b = &boxes[i];
-        float t = ray_box(orig, dir, b->x - b->s, b->x + b->s, b->y0, b->y0 + b->h, b->z - b->s, b->z + b->s);
-        if (t > 0.0f && t < bestT) { bestT = t; hitKind = 1; hitIdx = i; }
-    }
-
-    for (int i = 0; i < MAX_CRATES; i++) {
-        Crate *c = &crates[i];
-        float t = ray_box(orig, dir, c->x - c->s, c->x + c->s, c->y, c->y + c->h, c->z - c->s, c->z + c->s);
-        if (t > 0.0f && t < bestT) { bestT = t; hitKind = 2; hitIdx = i; }
-    }
-
-    for (int i = 0; i < MAX_DRONES; i++) {
-        Drone *d = &drones[i];
-        if (!d->active) continue;
-        float t = ray_box(orig, dir, d->x - d->s, d->x + d->s, d->y - d->s, d->y + d->s, d->z - d->s, d->z + d->s);
-        if (t > 0.0f && t < bestT) { bestT = t; hitKind = 3; hitIdx = i; }
-    }
-
-    V3 hitP = v3(orig.x + dir.x * bestT, orig.y + dir.y * bestT, orig.z + dir.z * bestT);
-
-    V3 rightW = v3(cosY, 0.0f, -sinY);
-    tracerA = v3(camX + dir.x * 0.65f + rightW.x * 0.22f,
-                 camY + dir.y * 0.65f - 0.16f,
-                 camZ + dir.z * 0.65f + rightW.z * 0.22f);
-    tracerB = hitP;
-    tracerOn = 1;
-    tracerT = 0.07f;
-
-    if (hitKind == 1) {
-        spawn_sparks(hitP.x, hitP.y, hitP.z, 6, 255, 210, 80);
-    } else if (hitKind == 2 && hitIdx >= 0) {
-        Crate *c = &crates[hitIdx];
-        c->vx += dir.x * 9.0f;
-        c->vz += dir.z * 9.0f;
-        c->vy += 2.8f;
-        hitmarkT = 0.12f;
-        spawn_sparks(hitP.x, hitP.y, hitP.z, 8, 255, 190, 80);
-    } else if (hitKind == 3 && hitIdx >= 0) {
-        Drone *d = &drones[hitIdx];
-        d->hp--;
-        d->flashT = 0.12f;
-        hitmarkT = 0.14f;
-        if (d->hp <= 0) {
-            d->active = 0;
-            d->respawnT = 3.0f;
-            kills++;
-            spawn_sparks(d->x, d->y, d->z, 18, 255, 80, 30);
-        } else {
-            spawn_sparks(hitP.x, hitP.y, hitP.z, 8, 255, 240, 120);
+    for (int i = 0; i < MAX_PARTS && n > 0; i++) {
+        if (parts[i].life <= 0.0f) {
+            parts[i] = (Part){x, y, z, ((rand() % 200) - 100) * 0.06f, (rand() % 80) * 0.07f + 1.5f,
+                              ((rand() % 200) - 100) * 0.06f, 0.35f, 255, 210, 60};
+            n--;
         }
     }
 }
 
-static int can_stand(void)
-{
-    float topH = footY + EYE_STAND + 0.15f;
-    float lowH = footY + EYE_CROUCH + 0.15f;
-    for (int i = 0; i < NBOX; i++) {
-        const Box *b = &boxes[i];
-        if (fabsf(camX - b->x) < b->s + PR && fabsf(camZ - b->z) < b->s + PR) {
-            if (b->y0 < topH && (b->y0 + b->h) > lowH) return 0;
-        }
-    }
-    return 1;
-}
-
-static void collide_player(float pHeight)
+static void collide_cj(float h)
 {
     for (int i = 0; i < NBOX; i++) {
         const Box *b = &boxes[i];
         float top = b->y0 + b->h;
-        if (footY >= top - STEP_H || (footY + pHeight) <= b->y0) continue;
-        float minx = b->x - b->s - PR, maxx = b->x + b->s + PR;
-        float minz = b->z - b->s - PR, maxz = b->z + b->s + PR;
-        if (camX > minx && camX < maxx && camZ > minz && camZ < maxz) {
-            float dl = camX - minx, dr = maxx - camX, dd = camZ - minz, du = maxz - camZ;
+        if (cjY >= top - STEP_H || (cjY + h) <= b->y0) continue;
+        float minx = b->x - b->sx - PR, maxx = b->x + b->sx + PR;
+        float minz = b->z - b->sz - PR, maxz = b->z + b->sz + PR;
+        if (cjX > minx && cjX < maxx && cjZ > minz && cjZ < maxz) {
+            float dl = cjX - minx, dr = maxx - cjX, dd = cjZ - minz, du = maxz - cjZ;
             float m = dl;
             int k = 0;
             if (dr < m) { m = dr; k = 1; }
             if (dd < m) { m = dd; k = 2; }
             if (du < m) { k = 3; }
-            if (k == 0) { camX = minx; vx = 0; }
-            else if (k == 1) { camX = maxx; vx = 0; }
-            else if (k == 2) { camZ = minz; vz = 0; }
-            else { camZ = maxz; vz = 0; }
-        }
-    }
-
-    for (int i = 0; i < MAX_CRATES; i++) {
-        Crate *c = &crates[i];
-        float top = c->y + c->h;
-        if (footY >= top - STEP_H || (footY + pHeight) <= c->y) continue;
-        float minx = c->x - c->s - PR, maxx = c->x + c->s + PR;
-        float minz = c->z - c->s - PR, maxz = c->z + c->s + PR;
-        if (camX > minx && camX < maxx && camZ > minz && camZ < maxz) {
-            c->vx += vx * 0.55f;
-            c->vz += vz * 0.55f;
-            float dl = camX - minx, dr = maxx - camX, dd = camZ - minz, du = maxz - camZ;
-            float m = dl;
-            int k = 0;
-            if (dr < m) { m = dr; k = 1; }
-            if (dd < m) { m = dd; k = 2; }
-            if (du < m) { k = 3; }
-            if (k == 0) { camX = minx; vx *= 0.3f; }
-            else if (k == 1) { camX = maxx; vx *= 0.3f; }
-            else if (k == 2) { camZ = minz; vz *= 0.3f; }
-            else { camZ = maxz; vz *= 0.3f; }
+            if (k == 0) { cjX = minx; cjVx = 0; }
+            else if (k == 1) { cjX = maxx; cjVx = 0; }
+            else if (k == 2) { cjZ = minz; cjVz = 0; }
+            else { cjZ = maxz; cjVz = 0; }
         }
     }
 }
 
-static float ground_at(int *onPadType)
+static float ground_at(int *padType)
 {
     float g = 0.0f;
-    *onPadType = BOX_SOLID;
-
+    *padType = B_SOLID;
     for (int i = 0; i < NBOX; i++) {
         const Box *b = &boxes[i];
         float top = b->y0 + b->h;
-        if (fabsf(camX - b->x) <= b->s + PR && fabsf(camZ - b->z) <= b->s + PR &&
-            footY >= top - STEP_H && top > g) {
+        if (fabsf(cjX - b->x) <= b->sx + PR && fabsf(cjZ - b->z) <= b->sz + PR &&
+            cjY >= top - STEP_H && top > g) {
             g = top;
-            *onPadType = b->type;
-        }
-    }
-
-    for (int i = 0; i < MAX_CRATES; i++) {
-        const Crate *c = &crates[i];
-        float top = c->y + c->h;
-        if (fabsf(camX - c->x) <= c->s + PR && fabsf(camZ - c->z) <= c->s + PR &&
-            footY >= top - STEP_H && top > g) {
-            g = top;
-            *onPadType = BOX_SOLID;
+            *padType = b->type;
         }
     }
     return g;
 }
 
-static void update_crates_and_drones(float gAccel)
+static void update(void)
 {
-    for (int i = 0; i < MAX_CRATES; i++) {
-        Crate *c = &crates[i];
-        c->vx *= 0.88f;
-        c->vz *= 0.88f;
-        c->vy -= gAccel * DT;
-        c->x += c->vx * DT;
-        c->z += c->vz * DT;
-        c->y += c->vy * DT;
+    static u32 prev = 0;
+    struct padButtonStatus pad;
+    float lx = 0, ly = 0, rx = 0, ry = 0;
+    u32 btn = 0, jp = 0;
 
-        if (c->x > ARENA - c->s)  { c->x = ARENA - c->s;  c->vx = -c->vx * 0.4f; }
-        if (c->x < -ARENA + c->s) { c->x = -ARENA + c->s; c->vx = -c->vx * 0.4f; }
-        if (c->z > ARENA - c->s)  { c->z = ARENA - c->s;  c->vz = -c->vz * 0.4f; }
-        if (c->z < -ARENA + c->s) { c->z = -ARENA + c->s; c->vz = -c->vz * 0.4f; }
-
-        for (int j = 0; j < NBOX; j++) {
-            const Box *b = &boxes[j];
-            float bTop = b->y0 + b->h;
-            if (c->y < bTop && (c->y + c->h) > b->y0) {
-                float sx = b->s + c->s, sz = b->s + c->s;
-                float dx = c->x - b->x, dz = c->z - b->z;
-                if (fabsf(dx) < sx && fabsf(dz) < sz) {
-                    if (c->y >= bTop - 0.35f && c->vy <= 0.0f) {
-                        c->y = bTop;
-                        c->vy = 0.0f;
-                    } else if ((sx - fabsf(dx)) < (sz - fabsf(dz))) {
-                        c->x = (dx >= 0) ? (b->x + sx) : (b->x - sx);
-                        c->vx = -c->vx * 0.3f;
-                    } else {
-                        c->z = (dz >= 0) ? (b->z + sz) : (b->z - sz);
-                        c->vz = -c->vz * 0.3f;
-                    }
-                }
-            }
+    int ps = padGetState(0, 0);
+    if (ps == PAD_STATE_DISCONN) padNeedsInit = 1;
+    else if (ps == PAD_STATE_STABLE || ps == PAD_STATE_FINDCTP1) {
+        if (padNeedsInit) {
+            padSetMainMode(0, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
+            padNeedsInit = 0;
         }
-        if (c->y < 0.0f) {
-            c->y = 0.0f;
-            c->vy = 0.0f;
+        if (padRead(0, 0, &pad) != 0) {
+            btn = 0xffff ^ pad.btns;
+            jp = btn & ~prev;
+            lx = (fabsf((pad.ljoy_h - 128) / 128.0f) < 0.2f) ? 0 : (pad.ljoy_h - 128) / 128.0f;
+            ly = (fabsf((128 - pad.ljoy_v) / 128.0f) < 0.2f) ? 0 : (128 - pad.ljoy_v) / 128.0f;
+            rx = (fabsf((pad.rjoy_h - 128) / 128.0f) < 0.2f) ? 0 : (pad.rjoy_h - 128) / 128.0f;
+            ry = (fabsf((128 - pad.rjoy_v) / 128.0f) < 0.2f) ? 0 : (128 - pad.rjoy_v) / 128.0f;
+            prev = btn;
         }
     }
 
-    for (int i = 0; i < MAX_DRONES; i++) {
-        Drone *d = &drones[i];
-        if (!d->active) {
-            d->respawnT -= DT;
-            if (d->respawnT <= 0.0f) {
-                d->active = 1;
-                d->hp = 3;
-            }
-            continue;
+    if (jp & PAD_START) {
+        cjX = 0; cjY = 0; cjZ = -14.0f; cjVx = cjVy = cjVz = 0; hp = 100.0f;
+    }
+    if (jp & PAD_SELECT) gravIdx = (gravIdx + 1) % 3;
+    if (jp & PAD_SQUARE) crouch = !crouch;
+    if ((jp & PAD_CIRCLE) && punchT <= 0.0f) punchT = 0.22f;
+
+    int aiming = (btn & PAD_L2) != 0;
+    if (aiming || (btn & PAD_R1)) aimT = 0.45f;
+
+    camYaw += rx * 2.5f * DT;
+    camPitch += ry * 1.9f * DT;
+    if (camPitch > 0.7f) camPitch = 0.7f;
+    if (camPitch < -1.1f) camPitch = -1.1f;
+
+    int moving = (fabsf(lx) > 0.05f || fabsf(ly) > 0.05f);
+    int sprint = (btn & PAD_L1) && !crouch && !aiming && moving && stam > 2.0f;
+    if (sprint) stam -= 24.0f * DT;
+    else stam += 18.0f * DT;
+    if (stam < 0) stam = 0;
+    if (stam > 100) stam = 100;
+
+    float spd = crouch ? 3.5f : (sprint ? 10.5f : 6.4f);
+    float sy = sinf(camYaw), cy = cosf(camYaw);
+    float tx = (sy * ly + cy * lx) * spd;
+    float tz = (cy * ly - sy * lx) * spd;
+    cjVx += (tx - cjVx) * 11.0f * DT;
+    cjVz += (tz - cjVz) * 11.0f * DT;
+
+    // Orientar a CJ hacia donde camina (o hacia la mira si apunta)
+    if (aimT > 0.0f) {
+        cjYaw = camYaw;
+    } else if (moving) {
+        float targetYaw = atan2f(tx, tz);
+        float diff = targetYaw - cjYaw;
+        while (diff > 3.14159f) diff -= 6.28318f;
+        while (diff < -3.14159f) diff += 6.28318f;
+        cjYaw += diff * 12.0f * DT;
+    }
+
+    cjX += cjVx * DT;
+    cjZ += cjVz * DT;
+    if (cjX > ARENA - PR) cjX = ARENA - PR;
+    if (cjX < -ARENA + PR) cjX = -ARENA + PR;
+    if (cjZ > ARENA - PR) cjZ = ARENA - PR;
+    if (cjZ < -ARENA + PR) cjZ = -ARENA + PR;
+    collide_cj(crouch ? 1.15f : 1.75f);
+
+    int padT = B_SOLID;
+    float g = ground_at(&padT);
+    if (cjY < g && cjY >= g - STEP_H && cjVy <= 0.0f) cjY = g;
+    onGround = (cjY <= g + 0.02f) && (cjVy <= 0.0f);
+    if ((btn & PAD_CROSS) && onGround) cjVy = jumps[gravIdx];
+
+    cjVy -= gravs[gravIdx] * DT;
+    cjY += cjVy * DT;
+    if (cjY < g) {
+        if (cjVy < -13.0f) hp -= (-cjVy - 13.0f) * 5.0f;
+        cjY = g; cjVy = 0.0f; onGround = 1;
+    }
+    if (onGround && padT == B_JUMP) cjVy = jumps[gravIdx] * 1.9f;
+    if (onGround && padT == B_HEAL && hp < 100.0f) hp += 20.0f * DT;
+    if (hp > 100.0f) hp = 100.0f;
+    if (hp <= 0.0f) { cjX = 0; cjY = 0; cjZ = -14.0f; hp = 100.0f; }
+
+    float hSpd = sqrtf(cjVx * cjVx + cjVz * cjVz);
+    if (onGround && hSpd > 0.4f) walkCycle += hSpd * 2.1f * DT;
+
+    // Camara GTA en 3a persona con colision contra paredes
+    sinCY = sinf(camYaw); cosCY = cosf(camYaw);
+    sinCP = sinf(camPitch); cosCP = cosf(camPitch);
+    V3 dir = v3(sinCY * cosCP, sinCP, cosCY * cosCP);
+    V3 right = v3(cosCY, 0.0f, -sinCY);
+    float pivY = cjY + (crouch ? 1.05f : 1.48f);
+    float dist = aiming ? 2.1f : 4.2f;
+    float side = aiming ? 0.52f : 0.25f;
+    V3 piv = v3(cjX + right.x * side, pivY, cjZ + right.z * side);
+    V3 back = v3(-dir.x, -dir.y, -dir.z);
+    for (int i = 0; i < NBOX; i++) {
+        const Box *b = &boxes[i];
+        float t = ray_box(piv, back, b->x - b->sx, b->x + b->sx, b->y0, b->y0 + b->h, b->z - b->sz, b->z + b->sz);
+        if (t > 0.0f && t < dist) dist = t - 0.35f;
+    }
+    if (dist < 0.8f) dist = 0.8f;
+    camX = piv.x + back.x * dist;
+    camY = piv.y + back.y * dist;
+    camZ = piv.z + back.z * dist;
+    if (camY < 0.45f) camY = 0.45f;
+
+    if (fireCd > 0.0f) fireCd -= DT;
+    if (punchT > 0.0f) punchT -= DT;
+    if (aimT > 0.0f) aimT -= DT;
+    if (trT > 0.0f) trT -= DT;
+    else tracerOn = 0;
+
+    if ((btn & PAD_R1) && fireCd <= 0.0f) {
+        fireCd = 0.20f;
+        float best = 75.0f;
+        V3 ro = v3(camX, camY, camZ);
+        if (dir.y < -1e-4f) {
+            float tf = -ro.y / dir.y;
+            if (tf > 0.0f && tf < best) best = tf;
         }
-        d->phase += d->speed * DT;
-        d->x = d->baseX + sinf(d->phase) * d->range;
-        d->y = d->baseY + sinf(d->phase * 1.7f) * 0.45f;
-        if (d->flashT > 0.0f) d->flashT -= DT;
+        for (int i = 0; i < NBOX; i++) {
+            const Box *b = &boxes[i];
+            float t = ray_box(ro, dir, b->x - b->sx, b->x + b->sx, b->y0, b->y0 + b->h, b->z - b->sz, b->z + b->sz);
+            if (t > 0.0f && t < best) best = t;
+        }
+        trA = v3(cjX + right.x * 0.28f + sinf(cjYaw) * 0.55f, cjY + 1.25f, cjZ + right.z * 0.28f + cosf(cjYaw) * 0.55f);
+        trB = v3(ro.x + dir.x * best, ro.y + dir.y * best, ro.z + dir.z * best);
+        tracerOn = 1; trT = 0.08f;
+        spawn_sparks(trB.x, trB.y, trB.z, 8);
     }
 
     for (int i = 0; i < MAX_PARTS; i++) {
@@ -622,306 +509,82 @@ static void update_crates_and_drones(float gAccel)
             parts[i].x += parts[i].vx * DT;
             parts[i].y += parts[i].vy * DT;
             parts[i].z += parts[i].vz * DT;
-            if (parts[i].y < 0.05f) {
-                parts[i].y = 0.05f;
-                parts[i].vy *= -0.3f;
-            }
+            if (parts[i].y < 0.05f) { parts[i].y = 0.05f; parts[i].vy *= -0.3f; }
         }
     }
-}
-
-static void update(void)
-{
-    static u32 prevBtn = 0;
-    struct padButtonStatus pad;
-    float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
-    int jump = 0, eat = 0, fire = 0, sprint = 0;
-
-    int padState = padGetState(0, 0);
-    if (padState == PAD_STATE_DISCONN) {
-        padNeedsInit = 1;
-    } else if (padState == PAD_STATE_STABLE || padState == PAD_STATE_FINDCTP1) {
-        if (padNeedsInit) {
-            padSetMainMode(0, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
-            padNeedsInit = 0;
-        }
-        if (padRead(0, 0, &pad) != 0) {
-            u32 btn = 0xffff ^ pad.btns;
-            lx = dead((pad.ljoy_h - 128) / 128.0f);
-            ly = dead((128 - pad.ljoy_v) / 128.0f);
-            rx = dead((pad.rjoy_h - 128) / 128.0f);
-            ry = dead((128 - pad.rjoy_v) / 128.0f);
-
-            jump   = (btn & PAD_CROSS) != 0;
-            sprint = (btn & PAD_L1) != 0;
-            fire   = (btn & (PAD_R1 | PAD_SQUARE)) != 0;
-            eat    = (btn & PAD_TRIANGLE) && !(prevBtn & PAD_TRIANGLE);
-
-            if ((btn & PAD_CIRCLE) && !(prevBtn & PAD_CIRCLE)) {
-                if (!crouching) crouching = 1;
-                else if (can_stand()) crouching = 0;
-            }
-            if ((btn & PAD_L2) && !(prevBtn & PAD_L2) && gravIdx > 0) gravIdx--;
-            if ((btn & PAD_R2) && !(prevBtn & PAD_R2) && gravIdx < 2) gravIdx++;
-            if ((btn & PAD_SELECT) && !(prevBtn & PAD_SELECT)) respawn();
-
-            prevBtn = btn;
-        }
-    }
-
-    yaw += rx * 2.6f * DT;
-    pitch += ry * 2.1f * DT;
-    if (pitch > 1.4f) pitch = 1.4f;
-    if (pitch < -1.4f) pitch = -1.4f;
-
-    int moving = (fabsf(lx) > 0.05f || fabsf(ly) > 0.05f);
-    int canSprint = sprint && !crouching && moving && stamina > 2.0f;
-    if (canSprint) stamina -= 26.0f * DT;
-    else stamina += 18.0f * DT;
-    if (stamina < 0.0f) stamina = 0.0f;
-    if (stamina > 100.0f) stamina = 100.0f;
-
-    float spd = crouching ? CROUCH_SPD : (canSprint ? SPRINT_SPD : MAX_SPD);
-    float sy = sinf(yaw), cy = cosf(yaw);
-    float tx = (sy * ly + cy * lx) * spd;
-    float tz = (cy * ly - sy * lx) * spd;
-    float k = 11.0f * DT;
-    vx += (tx - vx) * k;
-    vz += (tz - vz) * k;
-
-    float targetEye = crouching ? EYE_CROUCH : EYE_STAND;
-    curEyeH += (targetEye - curEyeH) * 12.0f * DT;
-
-    camX += vx * DT;
-    camZ += vz * DT;
-    if (camX > ARENA - PR) camX = ARENA - PR;
-    if (camX < -ARENA + PR) camX = -ARENA + PR;
-    if (camZ > ARENA - PR) camZ = ARENA - PR;
-    if (camZ < -ARENA + PR) camZ = -ARENA + PR;
-    collide_player(curEyeH + 0.15f);
-
-    int padType = BOX_SOLID;
-    float g = ground_at(&padType);
-    if (footY < g && footY >= g - STEP_H && vy <= 0.0f) footY = g;
-
-    int onGround = (footY <= g + 0.02f) && (vy <= 0.0f);
-    if (jump && onGround) vy = jumpModes[gravIdx];
-
-    float gAccel = gravModes[gravIdx];
-    vy -= gAccel * DT;
-    footY += vy * DT;
-
-    if (footY < g) {
-        if (vy < -12.5f) {
-            hp -= (-vy - 12.5f) * 5.5f;
-            dmgFlashT = 0.25f;
-        }
-        footY = g;
-        vy = 0.0f;
-        onGround = 1;
-    }
-
-    if (onGround && footY <= g + 0.05f) {
-        if (padType == BOX_JUMPPAD) {
-            vy = jumpModes[gravIdx] * 1.95f;
-        } else if (padType == BOX_HEAL && hp < 100.0f) {
-            hp += 22.0f * DT;
-        } else if (padType == BOX_LAVA) {
-            lavaTickT -= DT;
-            if (lavaTickT <= 0.0f) {
-                hp -= 12.0f;
-                dmgFlashT = 0.2f;
-                lavaTickT = 0.35f;
-            }
-        }
-    }
-
-    camY = footY + curEyeH;
-
-    float horizSpd = sqrtf(vx * vx + vz * vz);
-    if (onGround && horizSpd > 0.4f) walkBob += DT * horizSpd * 1.7f;
-
-    if (fireCd > 0.0f) fireCd -= DT;
-    if (recoil > 0.0f) recoil -= 0.45f * DT;
-    if (recoil < 0.0f) recoil = 0.0f;
-    if (muzzleT > 0.0f) muzzleT -= DT;
-    if (hitmarkT > 0.0f) hitmarkT -= DT;
-    if (dmgFlashT > 0.0f) dmgFlashT -= DT;
-    if (tracerT > 0.0f) tracerT -= DT;
-    else tracerOn = 0;
-
-    sinY = sinf(yaw);
-    cosY = cosf(yaw);
-    sinP = sinf(pitch);
-    cosP = cosf(pitch);
-
-    if (fire && fireCd <= 0.0f) shoot();
-
-    update_crates_and_drones(gAccel);
-
-    hunger -= (100.0f / 180.0f) * DT;
-    if (eat) hunger += 30.0f;
-    if (hunger > 100.0f) hunger = 100.0f;
-    if (hunger <= 0.0f) {
-        hunger = 0.0f;
-        hp -= 2.0f * DT;
-    } else if (hunger > 50.0f && hp < 100.0f) {
-        hp += 1.0f * DT;
-    }
-    if (hp > 100.0f) hp = 100.0f;
-    if (hp <= 0.0f) respawn();
-}
-
-static void draw_cam_box(float cx, float cy, float cz, float sx, float sy, float sz, int r, int g, int b)
-{
-    V3 q[4];
-    float x0 = cx - sx, x1 = cx + sx;
-    float y0 = cy - sy, y1 = cy + sy;
-    float z0 = cz - sz, z1 = cz + sz;
-
-    q[0] = v3(x0, y1, z0); q[1] = v3(x1, y1, z0); q[2] = v3(x1, y1, z1); q[3] = v3(x0, y1, z1);
-    draw_cam_poly(q, 4, 1.0f, r, g, b, 0);
-    q[0] = v3(x0, y0, z1); q[1] = v3(x0, y0, z0); q[2] = v3(x0, y1, z0); q[3] = v3(x0, y1, z1);
-    draw_cam_poly(q, 4, 0.72f, r, g, b, 0);
-    q[0] = v3(x0, y0, z0); q[1] = v3(x1, y0, z0); q[2] = v3(x1, y1, z0); q[3] = v3(x0, y1, z0);
-    draw_cam_poly(q, 4, 0.85f, r, g, b, 0);
-}
-
-static void draw_weapon(void)
-{
-    float bx = 0.25f + cosf(walkBob * 0.5f) * 0.012f;
-    float by = -0.22f + sinf(walkBob) * 0.014f;
-    float bz = 0.54f - recoil;
-
-    draw_cam_box(bx, by + 0.02f,  bz + 0.22f, 0.025f, 0.025f, 0.14f,  95, 105, 120);
-    draw_cam_box(bx, by,          bz,         0.045f, 0.055f, 0.18f,  55,  62,  74);
-    draw_cam_box(bx, by + 0.045f, bz + 0.02f, 0.022f, 0.018f, 0.12f, 255, 160,  40);
-
-    if (muzzleT > 0.0f) {
-        V3 f[3];
-        f[0] = v3(bx - 0.05f, by + 0.02f, bz + 0.37f);
-        f[1] = v3(bx + 0.05f, by + 0.02f, bz + 0.37f);
-        f[2] = v3(bx,         by + 0.11f, bz + 0.37f);
-        draw_cam_poly(f, 3, 1.0f, 255, 235, 90, 0);
-    }
-}
-
-static void bar(float x, float y, float w, float h, float frac, int r, int g, int b)
-{
-    if (frac < 0.0f) frac = 0.0f;
-    if (frac > 1.0f) frac = 1.0f;
-    gsKit_prim_sprite(gs, x - 2, y - 2, x + w + 2, y + h + 2, 0, col(18, 20, 24));
-    if (frac > 0.0f)
-        gsKit_prim_sprite(gs, x, y, x + w * frac, y + h, 0, col(r, g, b));
 }
 
 static void render(void)
 {
-    int n = (int)(2 * ARENA / TILE);
+    // Piso estilo calle de Grove Street (asfalto central + pasto a los costados)
+    float tile = 8.0f;
+    int n = (int)(2 * ARENA / tile);
     for (int i = 0; i < n; i++) {
+        float x0 = -ARENA + i * tile;
         for (int j = 0; j < n; j++) {
-            float x0 = -ARENA + i * TILE, z0 = -ARENA + j * TILE;
-            V3 q[4];
-            q[0] = v3(x0, 0, z0);
-            q[1] = v3(x0 + TILE, 0, z0);
-            q[2] = v3(x0 + TILE, 0, z0 + TILE);
-            q[3] = v3(x0, 0, z0 + TILE);
-            if ((i + j) & 1) draw_poly(q, 4, 1.0f, 40, 140, 50);
-            else draw_poly(q, 4, 1.0f, 30, 110, 40);
-        }
-    }
-
-    nfaces = 0;
-    for (int i = 0; i < NBOX; i++) {
-        const Box *b = &boxes[i];
-        add_aabb_faces(b->x, b->y0, b->z, b->s, b->y0 + b->h, b->r, b->g, b->b, b->y0 > 0.05f);
-    }
-    for (int i = 0; i < MAX_CRATES; i++) {
-        const Crate *c = &crates[i];
-        add_aabb_faces(c->x, c->y, c->z, c->s, c->y + c->h, c->r, c->g, c->b, c->y > 0.05f);
-    }
-    for (int i = 0; i < MAX_DRONES; i++) {
-        const Drone *d = &drones[i];
-        if (!d->active) continue;
-        int r = (d->flashT > 0.0f) ? 255 : 230;
-        int g = (d->flashT > 0.0f) ? 255 : 45;
-        int b = (d->flashT > 0.0f) ? 255 : 45;
-        add_aabb_faces(d->x, d->y - d->s, d->z, d->s, d->y + d->s, r, g, b, 1);
-    }
-
-    qsort(faces, nfaces, sizeof(Face), cmp_faces);
-    for (int i = 0; i < nfaces; i++)
-        draw_poly(faces[i].v, 4, faces[i].shade, faces[i].r, faces[i].g, faces[i].b);
-
-    float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
-    if (tracerOn) {
-        V3 ca = to_cam(tracerA), cb = to_cam(tracerB);
-        if (ca.z >= NEAR_Z && cb.z >= NEAR_Z) {
-            float ax = hw + (ca.x / ca.z) * focal, ay = hh - (ca.y / ca.z) * focal;
-            float bx = hw + (cb.x / cb.z) * focal, by = hh - (cb.y / cb.z) * focal;
-            gsKit_prim_line(gs, ax, ay, bx, by, 0, col(255, 235, 110));
-        }
-    }
-
-    for (int i = 0; i < MAX_PARTS; i++) {
-        if (parts[i].life > 0.0f) {
-            V3 cp = to_cam(v3(parts[i].x, parts[i].y, parts[i].z));
-            if (cp.z > NEAR_Z && fabsf(cp.x) < cp.z * 1.1f && fabsf(cp.y) < cp.z * 1.1f) {
-                float px = hw + (cp.x / cp.z) * focal;
-                float py = hh - (cp.y / cp.z) * focal;
-                float sz = 16.0f / cp.z;
-                if (sz < 2.0f) sz = 2.0f;
-                if (sz > 10.0f) sz = 10.0f;
-                gsKit_prim_sprite(gs, px - sz, py - sz, px + sz, py + sz, 0, col(parts[i].r, parts[i].g, parts[i].b));
+            float z0 = -ARENA + j * tile;
+            V3 q[4] = { v3(x0, 0, z0), v3(x0 + tile, 0, z0), v3(x0 + tile, 0, z0 + tile), v3(x0, 0, z0 + tile) };
+            if (fabsf(x0 + tile * 0.5f) < 9.0f) {
+                draw_poly(q, 1.0f, 52, 56, 62); // asfalto
+                if ((j & 1) && fabsf(x0 + tile * 0.5f) < 4.5f) {
+                    V3 ln[4] = { v3(-0.3f, 0.02f, z0 + 1), v3(0.3f, 0.02f, z0 + 1), v3(0.3f, 0.02f, z0 + 5), v3(-0.3f, 0.02f, z0 + 5) };
+                    draw_poly(ln, 1.0f, 225, 225, 225); // linea blanca de calle
+                }
+            } else {
+                draw_poly(q, ((i + j) & 1) ? 1.0f : 0.9f, 45, 130, 50); // pasto
             }
         }
     }
 
-    draw_weapon();
+    // Bloques del mapa + CJ articulado ordenados 3D
+    nfaces = 0;
+    for (int i = 0; i < NBOX; i++) {
+        const Box *b = &boxes[i];
+        add_aabb(b->x, b->y0, b->z, b->sx, b->sz, b->y0 + b->h, b->r, b->g, b->b, b->y0 > 0.05f);
+    }
+    draw_cj();
 
-    if (dmgFlashT > 0.0f) {
-        u64 red = col(230, 30, 20);
-        gsKit_prim_sprite(gs, 0, 0, gs->Width, 10, 0, red);
-        gsKit_prim_sprite(gs, 0, gs->Height - 10, gs->Width, gs->Height, 0, red);
-        gsKit_prim_sprite(gs, 0, 0, 10, gs->Height, 0, red);
-        gsKit_prim_sprite(gs, gs->Width - 10, 0, gs->Width, gs->Height, 0, red);
+    qsort(faces, nfaces, sizeof(Face), cmp_faces);
+    for (int i = 0; i < nfaces; i++)
+        draw_poly(faces[i].v, faces[i].shade, faces[i].r, faces[i].g, faces[i].b);
+
+    float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
+    if (tracerOn) {
+        V3 ca = to_cam(trA), cb = to_cam(trB);
+        if (ca.z >= NEAR_Z && cb.z >= NEAR_Z) {
+            gsKit_prim_line(gs, hw + (ca.x / ca.z) * focal, hh - (ca.y / ca.z) * focal,
+                            hw + (cb.x / cb.z) * focal, hh - (cb.y / cb.z) * focal, 0, col(255, 230, 90));
+        }
+    }
+    for (int i = 0; i < MAX_PARTS; i++) {
+        if (parts[i].life > 0.0f) {
+            V3 cp = to_cam(v3(parts[i].x, parts[i].y, parts[i].z));
+            if (cp.z > NEAR_Z && fabsf(cp.x) < cp.z * 1.1f && fabsf(cp.y) < cp.z * 1.1f) {
+                float px = hw + (cp.x / cp.z) * focal, py = hh - (cp.y / cp.z) * focal;
+                gsKit_prim_sprite(gs, px - 3, py - 3, px + 3, py + 3, 0, col(parts[i].r, parts[i].g, parts[i].b));
+            }
+        }
     }
 
-    float spread = 4.0f + sqrtf(vx * vx + vz * vz) * 0.7f + recoil * 50.0f;
-    u64 white = col(255, 255, 255);
-    gsKit_prim_line(gs, hw - spread - 6, hh, hw - spread, hh, 0, white);
-    gsKit_prim_line(gs, hw + spread, hh, hw + spread + 6, hh, 0, white);
-    gsKit_prim_line(gs, hw, hh - spread - 6, hw, hh - spread, 0, white);
-    gsKit_prim_line(gs, hw, hh + spread, hw, hh + spread + 6, 0, white);
-    gsKit_prim_sprite(gs, hw - 1, hh - 1, hw + 1, hh + 1, 0, white);
+    // Mira central
+    u64 ch = (aimT > 0.0f) ? col(255, 60, 50) : col(255, 255, 255);
+    gsKit_prim_line(gs, hw - 6, hh, hw + 6, hh, 0, ch);
+    gsKit_prim_line(gs, hw, hh - 6, hw, hh + 6, 0, ch);
 
-    if (hitmarkT > 0.0f) {
-        u64 hm = col(255, 50, 50);
-        gsKit_prim_line(gs, hw - 9, hh - 9, hw - 3, hh - 3, 0, hm);
-        gsKit_prim_line(gs, hw + 3, hh - 3, hw + 9, hh - 9, 0, hm);
-        gsKit_prim_line(gs, hw - 9, hh + 9, hw - 3, hh + 3, 0, hm);
-        gsKit_prim_line(gs, hw + 3, hh + 3, hw + 9, hh + 9, 0, hm);
-    }
-
-    bar(36, gs->Height - 82, 160, 8, hp / 100.0f, (hp < 30.0f) ? 255 : 220, 40, 40);
-    bar(36, gs->Height - 66, 160, 8, hunger / 100.0f, 230, 150, 40);
-    bar(36, gs->Height - 50, 160, 6, stamina / 100.0f, 50, 200, 240);
-
-    for (int i = 0; i < 3; i++) {
-        u64 c = (i <= gravIdx) ? col(40, 220, 255) : col(45, 55, 65);
-        gsKit_prim_sprite(gs, 36 + i * 18, 28, 50 + i * 18, 38, 0, c);
-    }
-    int pips = (kills > 15) ? 15 : kills;
-    for (int i = 0; i < pips; i++) {
-        gsKit_prim_sprite(gs, 36 + i * 10, 46, 42 + i * 10, 56, 0, col(255, 210, 40));
-    }
+    // HUD estilo GTA San Andreas arriba a la derecha (Vida, Estamina y Gravedad)
+    gsKit_prim_sprite(gs, gs->Width - 184, 28, gs->Width - 36, 40, 0, col(20, 20, 20));
+    gsKit_prim_sprite(gs, gs->Width - 182, 30, gs->Width - 182 + 1.44f * hp, 38, 0, col(200, 35, 35));
+    gsKit_prim_sprite(gs, gs->Width - 184, 46, gs->Width - 36, 56, 0, col(20, 20, 20));
+    gsKit_prim_sprite(gs, gs->Width - 182, 48, gs->Width - 182 + 1.44f * stam, 54, 0, col(70, 195, 240));
+    for (int i = 0; i < 3; i++)
+        gsKit_prim_sprite(gs, gs->Width - 182 + i * 20, 62, gs->Width - 168 + i * 20, 70, 0,
+                          (i <= gravIdx) ? col(65, 220, 95) : col(40, 50, 40));
 }
 
 int main(void)
 {
     SifInitRpc(0);
     pad_start();
-    init_world();
 
     gs = gsKit_init_global();
     gs->PSM = GS_PSM_CT24;
