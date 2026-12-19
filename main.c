@@ -91,7 +91,7 @@ static const u8 font5x7[][5] = {
 
 qword_t *draw_rect_2d(qword_t *q, float x, float y, float w, float h, u8 r, u8 g, u8 b, u8 a) {
     u64 *dw = (u64 *)q;
-    *dw++ = GIF_SET_TAG(1, 0, 1, GS_SET_PRIM(GIF_PRIM_SPRITE, 0, 0, 0, 1, 0, 0, 0, 0), GIF_FLG_PACKED, 3);
+    *dw++ = GIF_SET_TAG(1, 0, 1, GIF_SET_PRIM(GIF_PRIM_SPRITE, 0, 0, 0, 1, 0, 0, 0, 0), GIF_FLG_PACKED, 3);
     *dw++ = GIF_REG_RGBAQ | (GIF_REG_XYZ2 << 4) | (GIF_REG_XYZ2 << 8);
     *dw++ = GIF_SET_RGBAQ(r, g, b, a, 0x3F800000); *dw++ = 0;
     *dw++ = GIF_SET_XYZ((int)((2048.0f - SCR_W/2 + x) * 16.0f), (int)((2048.0f - SCR_H/2 + y) * 16.0f), 0xFFFFFF); *dw++ = 0;
@@ -157,7 +157,7 @@ qword_t *draw_quad_3d(qword_t *q, Vec3 v0, Vec3 v1, Vec3 v2, Vec3 v3, Vec3 cam,
     }
 
     u64 *dw = (u64 *)q;
-    *dw++ = GIF_SET_TAG(4, 0, 1, GS_SET_PRIM(GIF_PRIM_TRIANGLE_STRIP, 0, 0, 0, 0, 0, 0, 0, 0), GIF_FLG_PACKED, 2);
+    *dw++ = GIF_SET_TAG(4, 0, 1, GIF_SET_PRIM(GIF_PRIM_TRIANGLE_STRIP, 0, 0, 0, 0, 0, 0, 0, 0), GIF_FLG_PACKED, 2);
     *dw++ = GIF_REG_RGBAQ | (GIF_REG_XYZ2 << 4);
     int order[4] = {0, 1, 3, 2};
     for (int i = 0; i < 4; i++) {
