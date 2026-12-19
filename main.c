@@ -1,127 +1,120 @@
-// DAYZ PS2 PROTOTIPO - 10 Cabanas Entrables + Plantas + 24H Dia/Noche + Linterna 3D
-// + Zombies IA + CJ Estatura Humana (1P/3P) + Barreta de Half-Life Detallada.
-// Compila directo con tu Makefile (gsKit + dmaKit + libpad + m). Sin assets externos.
+// COUNTER-STRIKE 1.6 PS2 + CARGADOR REAL models/AK47.obj & models/AK47.mtl
+// Compatible 100% con PS2 fisica (uLaunchELF + gsKit + libpad).
+// Coloca la carpeta "models" al lado de tu .ELF con AK47.obj y AK47.mtl adentro.
+// Controles:
+//   Stick Izq/Der = mover/mirar | R1 = disparar | L2 = zoom AWP | R2 = recargar
+//   X = saltar | L1 = correr | Cuadrado = agachar | Triangulo = cambiar AK47/AWP
+//   Flecha Abajo = girar 180 grados el .OBJ si quedo al reves | START = menu/pausa
 #include <kernel.h>
 #include <sifrpc.h>
 #include <loadfile.h>
 #include <gsKit.h>
 #include <dmaKit.h>
 #include <libpad.h>
-#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <malloc.h>
 #include <string.h>
+#include <math.h>
 
-#define NEAR_Z      0.22f
-#define ARENA       72.0f
-#define FOG_FAR     48.0f
+#define NEAR_Z      0.20f
+#define EYE_STAND   1.70f
+#define EYE_CROUCH  0.95f
 #define DT          (1.0f / 60.0f)
-#define PR          0.38f
-#define STEP_H      0.35f
+#define FOG_FAR     64.0f
+#define PR          0.42f
+#define STEP_H      0.38f
 
-#define MAX_BOXES   240
-#define MAX_FACES   2400
-#define MAX_ZOMBIES 12
-#define MAX_PARTS   56
+#define MAX_BOXES   140
+#define MAX_FACES   1800
+#define MAX_BOTS    6
+#define MAX_PARTS   48
+#define MAX_TRACERS 10
 
-enum {
-    TEX_GRASS = 0,
-    TEX_WOOD,
-    TEX_ROOF,
-    TEX_BARK,
-    TEX_LEAF,
-    TEX_ZOMBIE,
-    NUM_TEX
-};
+// Limites del cargador .OBJ / .MTL
+#define MAX_OBJ_V   4096
+#define MAX_OBJ_T   4096
+#define MAX_MATS    32
+
+enum { TEX_SAND = 0, TEX_BRICK, TEX_CRATE, TEX_METAL, NUM_TEX };
+enum { STATE_MENU = 0, STATE_PLAY, STATE_PAUSE };
+enum { W_AK47 = 0, W_AWP, NUM_WPNS };
+
+typedef struct { float x, y, z; } V3;
+typedef struct { float x, y, z, u, v; } V3UV;
+typedef struct { float x, y0, z, sx, sz, h; int tex; unsigned char r, g, b; } Box;
+typedef struct {
+    float x, y, z, homeX, homeZ, vx, vz, yaw, ph, shootCd, flashT, respT;
+    int hp, active;
+} Bot;
+typedef struct { float x, y, z, vx, vy, vz, life; unsigned char r, g, b; } Part;
+typedef struct { V3 a, b; float life; unsigned char r, g, b; } Tracer;
+typedef struct { V3 v[4]; int tex; float shade, distSq; unsigned char r, g, b; } Face;
+
+// Estructuras del modelo .OBJ / .MTL
+typedef struct { char name[32]; unsigned char r, g, b; } ObjMat;
+typedef struct { unsigned short a, b, c; float nx, ny, nz; unsigned char r, g, b; } ObjTri;
+typedef struct { int idx; float z; } ObjSort;
 
 static char padBuf[256] __attribute__((aligned(64)));
 static GSGLOBAL *gs;
 static GSTEXTURE textures[NUM_TEX];
+static char baseDir[128] = "";
 
-typedef struct { float x, y, z; } V3;
-typedef struct { float x, y, z, u, v; } V3UV;
-
-typedef struct {
-    float x, y0, z, sx, sz, h;
-    int tex;
-    unsigned char r, g, b;
-} Box;
-
-typedef struct {
-    float x, y, z, vx, vy, vz, yaw;
-    float walkPh, atkCd, flashT, dirT;
-    int hp, active, alert;
-    float homeX, homeZ, respawnT;
-} Zombie;
-
-typedef struct {
-    float x, y, z, vx, vy, vz, life;
-    unsigned char r, g, b;
-} Part;
-
-typedef struct {
-    V3 v[4];
-    int tex;
-    float shade, distSq;
-    unsigned char r, g, b;
-} Face;
+static V3 objV[MAX_OBJ_V];
+static ObjTri objT[MAX_OBJ_T];
+static ObjSort objSort[MAX_OBJ_T];
+static ObjMat objMats[MAX_MATS];
+static int nObjV = 0, nObjT = 0, nMats = 0;
+static int objLoaded = 0, objFlip180 = 0;
 
 static Box boxes[MAX_BOXES];
 static int nboxes = 0;
-static Zombie zombies[MAX_ZOMBIES];
+static Bot bots[MAX_BOTS];
 static Part parts[MAX_PARTS];
+static Tracer tracers[MAX_TRACERS];
 static Face faces[MAX_FACES];
 static int nfaces = 0;
 
-// Jugador (estatura humana 1.82m) y camara 1P / 3P
-static float plX = 0.0f, plY = 0.0f, plZ = -18.0f;
-static float plVx = 0.0f, plVy = 0.0f, plVz = 0.0f;
-static float plYaw = 0.0f, walkCycle = 0.0f;
-static int crouch = 0, onGround = 1, firstPerson = 1;
+static int gameState = STATE_MENU, menuCur = 0, pauseCur = 0, mapIdx = 0;
+static const char *mapNames[2] = { "DE_DUST2", "CS_ASSAULT" };
 
-static float camX = 0.0f, camY = 1.72f, camZ = -18.0f;
-static float camYaw = 0.0f, camPitch = 0.0f;
-static float sinCY = 0.0f, cosCY = 1.0f, sinCP = 0.0f, cosCP = 1.0f, focal = 320.0f;
+static float arenaHalf = 36.0f;
+static int floorTex = TEX_SAND;
+static unsigned char skyTR = 32, skyTG = 92, skyTB = 175;
+static unsigned char skyBR = 195, skyBG = 190, skyBB = 165;
 
-static float hp = 100.0f, hunger = 100.0f, stam = 100.0f;
-static int kills = 0, curWpn = 0; // 0 = Barreta Half-Life, 1 = Pistola
-static int ammo = 12, flashlightOn = 1, padNeedsInit = 0;
+static float camX = 0.0f, camY = 1.7f, camZ = -24.0f, yaw = 0.0f, pitch = 0.0f;
+static float vx = 0.0f, vz = 0.0f, vy = 0.0f, footY = 0.0f, curEye = EYE_STAND;
+static int crouch = 0, zoomed = 0, padNeedsInit = 0;
+static float hp = 100.0f, stam = 100.0f;
+static int kills = 0;
 
-static float fireCd = 0.0f, swingT = 0.0f, reloadT = 0.0f, muzzleT = 0.0f;
-static float hitmarkT = 0.0f, dmgFlashT = 0.0f;
-static int tracerOn = 0;
-static V3 trA, trB;
-static float trT = 0.0f;
+static float sinY = 0.0f, cosY = 1.0f, sinP = 0.0f, cosP = 1.0f;
+static float baseFocal = 320.0f, focal = 320.0f;
 
-// Ciclo 24 horas (arranca 16:40 para ver el atardecer y probar linterna rapido)
-static float dayHour = 16.65f;
-static float sunAmt = 1.0f;
-static int skyTR = 35, skyTG = 95, skyTB = 175;
-static int skyBR = 155, skyBG = 190, skyBB = 220;
+static int curWpn = W_AK47;
+static int ammo[NUM_WPNS] = { 30, 10 };
+static const int maxAmmo[NUM_WPNS] = { 30, 10 };
+static const float wRate[NUM_WPNS] = { 0.11f, 0.85f };
+static const int wDmg[NUM_WPNS] = { 36, 110 };
+static const char *wNames[NUM_WPNS] = { "AK-47", "AWP" };
 
-// Fuente pixel 4x5 minima para reloj 24H, HP y kills
-static const unsigned char font4x5[21][5] = {
-    {0x6,0x9,0x9,0x9,0x6}, // 0
-    {0x4,0xC,0x4,0x4,0xE}, // 1
-    {0xE,0x1,0x6,0x8,0xF}, // 2
-    {0xE,0x1,0x6,0x1,0xE}, // 3
-    {0x9,0x9,0xF,0x1,0x1}, // 4
-    {0xF,0x8,0xE,0x1,0xE}, // 5
-    {0x7,0x8,0xE,0x9,0x6}, // 6
-    {0xF,0x1,0x2,0x4,0x4}, // 7
-    {0x6,0x9,0x6,0x9,0x6}, // 8
-    {0x6,0x9,0x7,0x1,0xE}, // 9
-    {0x0,0x4,0x0,0x4,0x0}, // 10: :
-    {0x9,0x9,0xF,0x9,0x9}, // 11: H
-    {0xE,0x9,0xE,0x8,0x8}, // 12: P
-    {0x8,0x8,0x8,0x8,0xF}, // 13: L
-    {0x9,0xA,0xC,0xA,0x9}, // 14: K
-    {0xF,0x8,0xE,0x8,0x8}, // 15: F
-    {0x6,0x9,0x9,0x9,0x6}, // 16: O
-    {0x9,0xD,0xB,0x9,0x9}, // 17: N
-    {0xF,0x8,0xE,0x8,0xF}, // 18: E
-    {0x7,0x8,0x8,0x8,0x7}, // 19: C
-    {0xF,0x1,0x6,0x8,0xF}  // 20: Z
+static float fireCd = 0.0f, reloadT = 0.0f, recoil = 0.0f, muzzleT = 0.0f;
+static float hitmarkT = 0.0f, dmgFlashT = 0.0f, walkBob = 0.0f, menuAng = 0.0f;
+
+static const unsigned char font4x5[43][5] = {
+    {0x6,0x9,0xF,0x9,0x9},{0xE,0x9,0xE,0x9,0xE},{0x7,0x8,0x8,0x8,0x7},{0xE,0x9,0x9,0x9,0xE},
+    {0xF,0x8,0xE,0x8,0xF},{0xF,0x8,0xE,0x8,0x8},{0x7,0x8,0xB,0x9,0x7},{0x9,0x9,0xF,0x9,0x9},
+    {0xE,0x4,0x4,0x4,0xE},{0x7,0x2,0x2,0xA,0x4},{0x9,0xA,0xC,0xA,0x9},{0x8,0x8,0x8,0x8,0xF},
+    {0x9,0xF,0xF,0x9,0x9},{0x9,0xD,0xB,0x9,0x9},{0x6,0x9,0x9,0x9,0x6},{0xE,0x9,0xE,0x8,0x8},
+    {0x6,0x9,0x9,0xA,0x5},{0xE,0x9,0xE,0xA,0x9},{0x7,0x8,0x6,0x1,0xE},{0xE,0x4,0x4,0x4,0x4},
+    {0x9,0x9,0x9,0x9,0x6},{0x9,0x9,0x9,0x6,0x6},{0x9,0x9,0xF,0xF,0x9},{0x9,0x9,0x6,0x9,0x9},
+    {0x9,0x9,0x6,0x4,0x4},{0xF,0x1,0x6,0x8,0xF},{0x6,0x9,0x9,0x9,0x6},{0x4,0xC,0x4,0x4,0xE},
+    {0xE,0x1,0x6,0x8,0xF},{0xE,0x1,0x6,0x1,0xE},{0x9,0x9,0xF,0x1,0x1},{0xF,0x8,0xE,0x1,0xE},
+    {0x7,0x8,0xE,0x9,0x6},{0xF,0x1,0x2,0x4,0x4},{0x6,0x9,0x6,0x9,0x6},{0x6,0x9,0x7,0x1,0xE},
+    {0x0,0x0,0xE,0x0,0x0},{0x0,0x4,0x0,0x4,0x0},{0x0,0x4,0xE,0x4,0x0},{0x8,0x4,0x2,0x4,0x8},
+    {0x4,0x4,0x4,0x0,0x4},{0x0,0x0,0x0,0x0,0xF},{0x1,0x2,0x4,0x8,0x0}
 };
 
 static u64 col(int r, int g, int b)
@@ -137,37 +130,274 @@ static u64 col(int r, int g, int b)
 
 static V3 v3(float x, float y, float z) { V3 r = {x, y, z}; return r; }
 
-static void draw_text(float x, float y, float s, u64 c, const char *str)
+static void draw_char(float x, float y, float s, u64 c, char ch)
 {
-    while (*str) {
-        char ch = *str++;
-        int idx = -1;
-        if (ch >= '0' && ch <= '9') idx = ch - '0';
-        else if (ch == ':') idx = 10;
-        else if (ch == 'H') idx = 11;
-        else if (ch == 'P') idx = 12;
-        else if (ch == 'L') idx = 13;
-        else if (ch == 'K') idx = 14;
-        else if (ch == 'F') idx = 15;
-        else if (ch == 'O') idx = 16;
-        else if (ch == 'N') idx = 17;
-        else if (ch == 'E') idx = 18;
-        else if (ch == 'C') idx = 19;
-        else if (ch == 'Z') idx = 20;
-        if (idx >= 0) {
-            for (int r = 0; r < 5; r++) {
-                for (int cl = 0; cl < 4; cl++) {
-                    if (font4x5[idx][r] & (8 >> cl))
-                        gsKit_prim_sprite(gs, x + cl * s, y + r * s, x + (cl + 1) * s, y + (r + 1) * s, 0, c);
-                }
-            }
+    int idx = -1;
+    if (ch >= 'A' && ch <= 'Z') idx = ch - 'A';
+    else if (ch >= 'a' && ch <= 'z') idx = ch - 'a';
+    else if (ch >= '0' && ch <= '9') idx = 26 + (ch - '0');
+    else if (ch == '-') idx = 36;
+    else if (ch == ':') idx = 37;
+    else if (ch == '+') idx = 38;
+    else if (ch == '>') idx = 39;
+    else if (ch == '!') idx = 40;
+    else if (ch == '_') idx = 41;
+    else if (ch == '/') idx = 42;
+    if (idx < 0) return;
+
+    for (int r = 0; r < 5; r++) {
+        for (int cl = 0; cl < 4; cl++) {
+            if (font4x5[idx][r] & (8 >> cl))
+                gsKit_prim_sprite(gs, x + cl * s, y + r * s, x + (cl + 1) * s, y + (r + 1) * s, 0, c);
         }
-        x += s * 5.0f;
     }
 }
 
+static void draw_text(float x, float y, float s, u64 c, const char *str)
+{
+    while (*str) {
+        if (*str != ' ') {
+            draw_char(x + s * 0.4f, y + s * 0.4f, s, col(10, 10, 12), *str);
+            draw_char(x, y, s, c, *str);
+        }
+        x += s * 5.0f;
+        str++;
+    }
+}
+
+static void draw_int(float x, float y, float s, u64 c, int val)
+{
+    char buf[16], rev[16];
+    int i = 0, j = 0;
+    if (val == 0) {
+        buf[i++] = '0';
+    } else {
+        if (val < 0) { buf[i++] = '-'; val = -val; }
+        while (val > 0 && j < 15) { rev[j++] = (char)('0' + (val % 10)); val /= 10; }
+        while (j > 0) buf[i++] = rev[--j];
+    }
+    buf[i] = '\0';
+    draw_text(x, y, s, c, buf);
+}
+
 // =========================================================
-// TEXTURAS 32 BITS EN VRAM (SIN ASSETS EXTERNOS)
+// CARGADOR DE ARCHIVOS USB/uLaunchELF: models/AK47.obj & AK47.mtl
+// =========================================================
+static void set_base_dir(int argc, char *argv[])
+{
+    if (argc > 0 && argv[0] != NULL) {
+        const char *s = argv[0];
+        int last = -1;
+        for (int i = 0; s[i] && i < 110; i++) {
+            if (s[i] == '/' || s[i] == ':') last = i;
+        }
+        if (last >= 0) {
+            memcpy(baseDir, s, (size_t)(last + 1));
+            baseDir[last + 1] = '\0';
+        }
+    }
+}
+
+static FILE *open_asset(const char *relPath)
+{
+    char path[192];
+    FILE *f = NULL;
+    if (baseDir[0] != '\0') {
+        snprintf(path, sizeof(path), "%s%s", baseDir, relPath);
+        f = fopen(path, "rb");
+        if (f) return f;
+    }
+    static const char *prefixes[4] = { "mass:/", "mass0:/", "mc0:/", "host:" };
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof(path), "%s%s", prefixes[i], relPath);
+        f = fopen(path, "rb");
+        if (f) return f;
+    }
+    return NULL;
+}
+
+static char *read_file_buf(FILE *f, int *outLen)
+{
+    int cap = 262144; // 256 KB sobrado para AK47.obj de 74.2 KB
+    char *buf = (char *)malloc((size_t)cap);
+    if (!buf) { fclose(f); return NULL; }
+    int total = 0, n = 0;
+    while (total < cap - 4097 && (n = (int)fread(buf + total, 1, 4096, f)) > 0) {
+        total += n;
+    }
+    buf[total] = '\0';
+    fclose(f);
+    *outLen = total;
+    return buf;
+}
+
+static char *skip_ws(char *p)
+{
+    while (*p == ' ' || *p == '\t') p++;
+    return p;
+}
+
+static char *next_word(char *p, char *out, int maxLen)
+{
+    p = skip_ws(p);
+    int i = 0;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+        if (i < maxLen - 1) out[i++] = *p;
+        p++;
+    }
+    out[i] = '\0';
+    return p;
+}
+
+static void load_mtl(const char *relPath)
+{
+    FILE *f = open_asset(relPath);
+    if (!f) return;
+    int len = 0;
+    char *buf = read_file_buf(f, &len);
+    if (!buf) return;
+
+    int cur = -1;
+    char *p = buf;
+    while (*p) {
+        char *eol = p;
+        while (*eol && *eol != '\n' && *eol != '\r') eol++;
+        if (*eol) *eol++ = '\0';
+
+        char *s = skip_ws(p);
+        if (strncmp(s, "newmtl ", 7) == 0 && nMats < MAX_MATS) {
+            cur = nMats++;
+            next_word(s + 7, objMats[cur].name, 32);
+            objMats[cur].r = 140; objMats[cur].g = 145; objMats[cur].b = 152;
+        } else if (cur >= 0 && strncmp(s, "Kd ", 3) == 0) {
+            char *q = s + 3;
+            float r = strtof(q, &q);
+            float g = strtof(q, &q);
+            float b = strtof(q, &q);
+            objMats[cur].r = (unsigned char)(r * 255.0f);
+            objMats[cur].g = (unsigned char)(g * 255.0f);
+            objMats[cur].b = (unsigned char)(b * 255.0f);
+        }
+        p = (*eol == '\n' || *eol == '\r') ? (eol + 1) : eol;
+    }
+    free(buf);
+}
+
+static void find_mat_rgb(const char *name, unsigned char *r, unsigned char *g, unsigned char *b)
+{
+    for (int i = 0; i < nMats; i++) {
+        if (strcmp(objMats[i].name, name) == 0) {
+            *r = objMats[i].r; *g = objMats[i].g; *b = objMats[i].b;
+            return;
+        }
+    }
+    *r = 140; *g = 145; *b = 155;
+}
+
+static void load_ak47_obj(void)
+{
+    load_mtl("models/AK47.mtl");
+    FILE *f = open_asset("models/AK47.obj");
+    if (!f) f = open_asset("models/ak47.obj");
+    if (!f) return;
+
+    int len = 0;
+    char *buf = read_file_buf(f, &len);
+    if (!buf) return;
+
+    unsigned char curR = 145, curG = 148, curB = 156;
+    char *p = buf;
+    while (*p) {
+        char *eol = p;
+        while (*eol && *eol != '\n' && *eol != '\r') eol++;
+        if (*eol) *eol++ = '\0';
+
+        char *s = skip_ws(p);
+        if (s[0] == 'v' && (s[1] == ' ' || s[1] == '\t') && nObjV < MAX_OBJ_V) {
+            char *q = s + 2;
+            float x = strtof(q, &q);
+            float y = strtof(q, &q);
+            float z = strtof(q, &q);
+            objV[nObjV++] = v3(x, y, z);
+        } else if (strncmp(s, "usemtl ", 7) == 0) {
+            char mname[32];
+            next_word(s + 7, mname, 32);
+            find_mat_rgb(mname, &curR, &curG, &curB);
+        } else if (s[0] == 'f' && (s[1] == ' ' || s[1] == '\t')) {
+            int fidx[16], fn = 0;
+            char *q = s + 2;
+            while (*q && fn < 16) {
+                char tok[48];
+                q = next_word(q, tok, 48);
+                if (tok[0] == '\0') break;
+                long idx = strtol(tok, NULL, 10);
+                int vi = (idx > 0) ? (int)(idx - 1) : ((idx < 0) ? (nObjV + (int)idx) : -1);
+                if (vi >= 0 && vi < nObjV) fidx[fn++] = vi;
+            }
+            for (int i = 1; i < fn - 1 && nObjT < MAX_OBJ_T; i++) {
+                ObjTri *t = &objT[nObjT++];
+                t->a = (unsigned short)fidx[0];
+                t->b = (unsigned short)fidx[i];
+                t->c = (unsigned short)fidx[i + 1];
+                t->r = curR; t->g = curG; t->b = curB;
+            }
+        }
+        p = (*eol == '\n' || *eol == '\r') ? (eol + 1) : eol;
+    }
+    free(buf);
+
+    if (nObjV < 3 || nObjT < 1) return;
+
+    // Auto-centrado, auto-escala a 0.68m y orientacion hacia adelante (+Z)
+    float minX = objV[0].x, maxX = minX;
+    float minY = objV[0].y, maxY = minY;
+    float minZ = objV[0].z, maxZ = minZ;
+    for (int i = 1; i < nObjV; i++) {
+        if (objV[i].x < minX) minX = objV[i].x;
+        if (objV[i].x > maxX) maxX = objV[i].x;
+        if (objV[i].y < minY) minY = objV[i].y;
+        if (objV[i].y > maxY) maxY = objV[i].y;
+        if (objV[i].z < minZ) minZ = objV[i].z;
+        if (objV[i].z > maxZ) maxZ = objV[i].z;
+    }
+    float cx = (minX + maxX) * 0.5f, cy = (minY + maxY) * 0.5f, cz = (minZ + maxZ) * 0.5f;
+    float sx = maxX - minX, sy = maxY - minY, sz = maxZ - minZ;
+    float maxSpan = sx;
+    if (sy > maxSpan) maxSpan = sy;
+    if (sz > maxSpan) maxSpan = sz;
+    if (maxSpan < 1e-5f) maxSpan = 1.0f;
+    float scale = 0.68f / maxSpan;
+    int swapXZ = (sx > sz);
+
+    for (int i = 0; i < nObjV; i++) {
+        float x = (objV[i].x - cx) * scale;
+        float y = (objV[i].y - cy) * scale;
+        float z = (objV[i].z - cz) * scale;
+        if (swapXZ) {
+            objV[i] = v3(z, y, -x);
+        } else {
+            objV[i] = v3(x, y, z);
+        }
+    }
+
+    // Calcular normales por triangulo para sombreado 3D
+    for (int i = 0; i < nObjT; i++) {
+        V3 a = objV[objT[i].a], b = objV[objT[i].b], c = objV[objT[i].c];
+        V3 u = v3(b.x - a.x, b.y - a.y, b.z - a.z);
+        V3 w = v3(c.x - a.x, c.y - a.y, c.z - a.z);
+        float nx = u.y * w.z - u.z * w.y;
+        float ny = u.z * w.x - u.x * w.z;
+        float nz = u.x * w.y - u.y * w.x;
+        float ln = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (ln > 1e-6f) { nx /= ln; ny /= ln; nz /= ln; }
+        objT[i].nx = nx; objT[i].ny = ny; objT[i].nz = nz;
+    }
+
+    objLoaded = 1;
+}
+
+// =========================================================
+// TEXTURAS EN VRAM (CORREGIDO: SIN queue_exec VACIO)
 // =========================================================
 static void set_px(u32 *mem, int x, int y, int r, int g, int b)
 {
@@ -201,26 +431,20 @@ static void init_textures(void)
         for (int y = 0; y < 64; y++) {
             for (int x = 0; x < 64; x++) {
                 int n = (hash2(x, y) & 31) - 16;
-                if (t == TEX_GRASS) {
-                    int tuft = ((x ^ y) % 11 == 0) ? 14 : 0;
-                    set_px(mem, x, y, 52 + n, 108 + n + tuft, 44 + n);
-                } else if (t == TEX_WOOD) {
-                    int plank = (y % 12 == 0) ? -32 : 0;
-                    int grain = (hash2(x / 4, y) & 15) - 8;
-                    set_px(mem, x, y, 138 + n + plank + grain, 94 + n + plank, 56 + n + plank);
-                } else if (t == TEX_ROOF) {
-                    int row = y / 10;
-                    int seam = ((y % 10 == 0) || ((x + row * 8) % 16 == 0)) ? -26 : 0;
-                    set_px(mem, x, y, 108 + n + seam, 54 + n + seam, 42 + n + seam);
-                } else if (t == TEX_BARK) {
-                    int streak = ((x + (hash2(0, y / 4) & 3)) % 7 == 0) ? -25 : 0;
-                    set_px(mem, x, y, 86 + n + streak, 62 + n + streak, 42 + n + streak);
-                } else if (t == TEX_LEAF) {
-                    int dark = (hash2(x / 2, y / 2) & 31) - 16;
-                    set_px(mem, x, y, 30 + dark, 92 + dark, 36 + dark);
+                if (t == TEX_SAND) {
+                    int s = (x == 0 || y == 0 || x == 32 || y == 32) ? -14 : 0;
+                    set_px(mem, x, y, 208 + n + s, 178 + n + s, 126 + n + s);
+                } else if (t == TEX_BRICK) {
+                    int row = y / 16, ox = (x + (row & 1) * 16) & 31;
+                    int m = (y % 16 < 2 || ox < 2) ? -36 : 0;
+                    set_px(mem, x, y, 188 + n + m, 150 + n + m, 104 + n + m);
+                } else if (t == TEX_CRATE) {
+                    int b = (x < 5 || x > 58 || y < 5 || y > 58);
+                    int d = (abs(x - y) < 4 || abs((63 - x) - y) < 4);
+                    set_px(mem, x, y, (b || d) ? 122 + n : 172 + n, (b || d) ? 78 + n : 120 + n, (b || d) ? 40 + n : 64 + n);
                 } else {
-                    int blood = (hash2(x / 3, y / 3) > 210) ? 65 : 0;
-                    set_px(mem, x, y, 78 + n + blood, 96 + n - blood / 2, 72 + n - blood / 2);
+                    int rib = ((x & 7) < 2) ? -22 : 10;
+                    set_px(mem, x, y, 110 + n + rib, 125 + n + rib, 145 + n + rib);
                 }
             }
         }
@@ -228,12 +452,10 @@ static void init_textures(void)
         FlushCache(0);
         gsKit_texture_upload(gs, tx);
     }
-    gsKit_queue_exec(gs);
-    gsKit_sync_flip(gs);
 }
 
 // =========================================================
-// MAPA DAYZ: 10 CABANAS ENTRABLES + ARBOLES + PLANTAS
+// MAPAS IDENTICOS: DE_DUST2 Y CS_ASSAULT
 // =========================================================
 static void add_box(float x, float y0, float z, float sx, float sz, float h, int tex, int r, int g, int b)
 {
@@ -241,106 +463,96 @@ static void add_box(float x, float y0, float z, float sx, float sz, float h, int
     boxes[nboxes++] = (Box){x, y0, z, sx, sz, h, tex, (unsigned char)r, (unsigned char)g, (unsigned char)b};
 }
 
-static void add_cabin(float cx, float cz, int doorDir)
+static void add_wall(float x0, float z0, float x1, float z1, float thick, float h, int tex, int r, int g, int b)
 {
-    // Cabana de 7x7 metros con piso, puerta real de 2m, paredes, techo y caja adentro
-    add_box(cx, 0.0f, cz, 3.5f, 3.5f, 0.16f, TEX_WOOD, 195, 165, 130); // piso madera
-
-    // Pared trasera (opuesta a la puerta) y laterales
-    if (doorDir == 0) { // Puerta mirando -Z
-        add_box(cx, 0.16f, cz + 3.25f, 3.5f, 0.25f, 2.8f, TEX_WOOD, 235, 225, 210);
-        add_box(cx - 3.25f, 0.16f, cz, 0.25f, 3.0f, 2.8f, TEX_WOOD, 230, 220, 205);
-        add_box(cx + 3.25f, 0.16f, cz, 0.25f, 3.0f, 2.8f, TEX_WOOD, 230, 220, 205);
-        add_box(cx - 2.25f, 0.16f, cz - 3.25f, 1.25f, 0.25f, 2.8f, TEX_WOOD, 235, 225, 210);
-        add_box(cx + 2.25f, 0.16f, cz - 3.25f, 1.25f, 0.25f, 2.8f, TEX_WOOD, 235, 225, 210);
-        add_box(cx, 2.30f, cz - 3.25f, 1.0f, 0.25f, 0.66f, TEX_WOOD, 220, 210, 195);
-    } else { // Puerta mirando +Z
-        add_box(cx, 0.16f, cz - 3.25f, 3.5f, 0.25f, 2.8f, TEX_WOOD, 235, 225, 210);
-        add_box(cx - 3.25f, 0.16f, cz, 0.25f, 3.0f, 2.8f, TEX_WOOD, 230, 220, 205);
-        add_box(cx + 3.25f, 0.16f, cz, 0.25f, 3.0f, 2.8f, TEX_WOOD, 230, 220, 205);
-        add_box(cx - 2.25f, 0.16f, cz + 3.25f, 1.25f, 0.25f, 2.8f, TEX_WOOD, 235, 225, 210);
-        add_box(cx + 2.25f, 0.16f, cz + 3.25f, 1.25f, 0.25f, 2.8f, TEX_WOOD, 235, 225, 210);
-        add_box(cx, 2.30f, cz + 3.25f, 1.0f, 0.25f, 0.66f, TEX_WOOD, 220, 210, 195);
+    float dx = x1 - x0, dz = z1 - z0, len = sqrtf(dx * dx + dz * dz);
+    int segs = (int)(len / 5.5f) + 1;
+    for (int i = 0; i < segs; i++) {
+        float t = (i + 0.5f) / segs;
+        float sx = (fabsf(dx) > fabsf(dz)) ? (len / segs * 0.5f) : thick;
+        float sz = (fabsf(dz) >= fabsf(dx)) ? (len / segs * 0.5f) : thick;
+        add_box(x0 + dx * t, 0.0f, z0 + dz * t, sx, sz, h, tex, r, g, b);
     }
-
-    // Techo en dos niveles + caja loot adentro
-    add_box(cx, 2.96f, cz, 3.9f, 3.9f, 0.45f, TEX_ROOF, 235, 225, 220);
-    add_box(cx, 3.41f, cz, 2.4f, 3.7f, 0.45f, TEX_ROOF, 220, 210, 205);
-    add_box(cx + 1.6f, 0.16f, cz + 0.5f, 0.65f, 0.65f, 0.9f, TEX_WOOD, 245, 210, 150);
 }
 
-static void add_tree(float x, float z)
-{
-    add_box(x, 0.0f, z, 0.34f, 0.34f, 3.6f, TEX_BARK, 235, 220, 205);
-    add_box(x, 2.3f, z, 1.85f, 1.85f, 1.6f, TEX_LEAF, 235, 245, 230);
-    add_box(x, 3.8f, z, 1.25f, 1.25f, 1.5f, TEX_LEAF, 245, 255, 240);
-}
-
-static void build_dayz_world(void)
+static void load_map(int idx)
 {
     nboxes = 0;
+    if (idx == 0) {
+        // DE_DUST2
+        arenaHalf = 36.0f; floorTex = TEX_SAND;
+        skyTR = 32; skyTG = 92; skyTB = 175; skyBR = 205; skyBG = 195; skyBB = 170;
+        add_wall(-35, -35,  35, -35, 1.0f, 6.5f, TEX_BRICK, 240, 225, 200);
+        add_wall(-35,  35,  35,  35, 1.0f, 6.5f, TEX_BRICK, 240, 225, 200);
+        add_wall(-35, -35, -35,  35, 1.0f, 6.5f, TEX_BRICK, 240, 225, 200);
+        add_wall( 35, -35,  35,  35, 1.0f, 6.5f, TEX_BRICK, 240, 225, 200);
 
-    // 10 Cabanas reales distribuidas por el mapa DayZ (10 * 10 = 100 bloques)
-    static const float cabPos[10][3] = {
-        {-16.0f,  10.0f, 0}, { 16.0f,  12.0f, 0},
-        {-26.0f, -14.0f, 1}, { 24.0f, -16.0f, 1},
-        {  0.0f,  26.0f, 0}, {-38.0f,  22.0f, 0},
-        { 38.0f,  24.0f, 0}, {-42.0f, -36.0f, 1},
-        { 40.0f, -38.0f, 1}, {  2.0f, -44.0f, 1}
-    };
-    for (int i = 0; i < 10; i++) {
-        add_cabin(cabPos[i][0], cabPos[i][1], (int)cabPos[i][2]);
+        add_wall(-24, 0, -4.5f, 0, 1.2f, 5.5f, TEX_BRICK, 235, 215, 185);
+        add_wall( 4.5f, 0,  24, 0, 1.2f, 5.5f, TEX_BRICK, 235, 215, 185);
+        add_box(0.0f, 4.2f, 0.0f, 5.0f, 1.3f, 1.6f, TEX_BRICK, 225, 205, 175);
+
+        add_box(0.0f, 0.0f, -12.0f, 1.4f, 1.4f, 1.8f, TEX_CRATE, 255, 245, 230);
+        add_box(-10.0f, 0.0f, -10.0f, 1.5f, 1.5f, 2.2f, TEX_CRATE, 255, 245, 230);
+        add_box( 10.0f, 0.0f, -10.0f, 1.5f, 1.5f, 2.2f, TEX_CRATE, 255, 245, 230);
+
+        for (int i = 0; i < 4; i++)
+            add_box(16.0f, 0.0f, 6.0f + i * 2.2f, 2.0f, 1.1f, (i + 1) * 0.6f, TEX_BRICK, 235, 220, 190);
+        add_box(22.0f, 0.0f, 18.0f, 5.0f, 5.0f, 2.4f, TEX_BRICK, 240, 225, 195);
+        add_box(22.0f, 2.4f, 18.0f, 1.3f, 1.3f, 1.5f, TEX_CRATE, 255, 245, 230);
+        add_box(-20.0f, 0.0f, 16.0f, 4.5f, 4.5f, 1.8f, TEX_BRICK, 235, 220, 190);
+        add_box(-20.0f, 1.8f, 16.0f, 1.4f, 1.4f, 1.6f, TEX_CRATE, 255, 245, 230);
+    } else {
+        // CS_ASSAULT
+        arenaHalf = 34.0f; floorTex = TEX_METAL;
+        skyTR = 18; skyTG = 24; skyTB = 42; skyBR = 70; skyBG = 85; skyBB = 110;
+        add_wall(-33, -33,  33, -33, 1.0f, 7.5f, TEX_METAL, 170, 180, 195);
+        add_wall(-33,  33,  33,  33, 1.0f, 7.5f, TEX_METAL, 170, 180, 195);
+        add_wall(-33, -33, -33,  33, 1.0f, 7.5f, TEX_METAL, 170, 180, 195);
+        add_wall( 33, -33,  33,  33, 1.0f, 7.5f, TEX_METAL, 170, 180, 195);
+
+        add_box(-10.0f, 0.0f, -6.0f, 2.4f, 5.2f, 3.2f, TEX_METAL, 85, 130, 210);
+        add_box( 10.0f, 0.0f, -6.0f, 2.4f, 5.2f, 3.2f, TEX_METAL, 200, 75, 70);
+        add_box(  0.0f, 0.0f,  8.0f, 5.2f, 2.4f, 3.2f, TEX_METAL, 90, 175, 120);
+        add_box(-12.0f, 0.0f, 14.0f, 2.4f, 4.5f, 3.2f, TEX_METAL, 200, 150, 65);
+        add_box( 12.0f, 0.0f, 14.0f, 2.4f, 4.5f, 3.2f, TEX_METAL, 85, 130, 210);
+        for (int i = 0; i < 4; i++)
+            add_box(14.5f, 0.0f, -12.0f + i * 1.8f, 1.5f, 0.9f, (i + 1) * 0.8f, TEX_CRATE, 250, 240, 220);
+        add_box(0.0f, 3.2f, -6.0f, 7.6f, 1.6f, 0.4f, TEX_METAL, 180, 190, 200);
     }
+}
 
-    // Bosque de pinos (24 arboles = 72 bloques)
-    static const float treePos[24][2] = {
-        {-7, 2}, {8, -3}, {-14, -22}, {12, -24}, {-28, 4}, {29, 2},
-        {-5, 16}, {9, 19}, {-26, 30}, {26, 32}, {-50, -6}, {52, -8},
-        {-52, 16}, {50, 18}, {-18, 44}, {18, 46}, {-36, -50}, {34, -52},
-        {-56, -28}, {56, -26}, {-48, 42}, {48, 44}, {0, 52}, {-8, -54}
-    };
-    for (int i = 0; i < 24; i++) add_tree(treePos[i][0], treePos[i][1]);
+static void spawn_bot(Bot *b, int idx)
+{
+    float ang = idx * 1.05f + 0.4f, dist = 12.0f + (idx % 3) * 6.0f;
+    b->homeX = sinf(ang) * dist; b->homeZ = cosf(ang) * dist;
+    if (b->homeZ < -12.0f) b->homeZ = 14.0f;
+    b->x = b->homeX; b->z = b->homeZ; b->y = 0.0f;
+    b->vx = b->vz = 0.0f; b->yaw = 0.0f; b->ph = idx * 1.1f;
+    b->shootCd = 1.4f + (idx % 3) * 0.4f;
+    b->flashT = 0.0f; b->respT = 0.0f; b->hp = 100; b->active = 1;
+}
 
-    // Plantas / arbustos bajos (20 bloques)
-    for (int i = 0; i < 20; i++) {
-        float bx = ((i * 37) % 110) - 55.0f;
-        float bz = ((i * 53) % 110) - 55.0f;
-        if (fabsf(bx) < 6.0f && fabsf(bz + 18.0f) < 6.0f) bx += 12.0f;
-        add_box(bx, 0.0f, bz, 0.85f, 0.85f, 0.75f, TEX_LEAF, 210, 235, 195);
-    }
-
-    // Inicializar 12 Zombies por el bosque y cabanas
-    for (int i = 0; i < MAX_ZOMBIES; i++) {
-        float ang = i * 0.52f + 0.3f;
-        float d = 18.0f + (i % 4) * 11.0f;
-        zombies[i].homeX = sinf(ang) * d;
-        zombies[i].homeZ = cosf(ang) * d;
-        zombies[i].x = zombies[i].homeX;
-        zombies[i].z = zombies[i].homeZ;
-        zombies[i].y = 0.0f;
-        zombies[i].vx = zombies[i].vz = zombies[i].vy = 0.0f;
-        zombies[i].yaw = 0.0f;
-        zombies[i].walkPh = i * 0.9f;
-        zombies[i].atkCd = 0.0f;
-        zombies[i].flashT = 0.0f;
-        zombies[i].dirT = 0.0f;
-        zombies[i].hp = 100;
-        zombies[i].active = 1;
-        zombies[i].alert = 0;
-        zombies[i].respawnT = 0.0f;
-    }
+static void reset_match(void)
+{
+    load_map(mapIdx);
+    camX = 0.0f; camZ = -24.0f; footY = 0.0f;
+    vx = vz = vy = 0.0f; yaw = 0.0f; pitch = 0.0f;
+    crouch = 0; curEye = EYE_STAND; hp = 100.0f; stam = 100.0f;
+    zoomed = 0; reloadT = 0.0f; fireCd = 0.0f; dmgFlashT = 0.0f;
+    for (int i = 0; i < NUM_WPNS; i++) ammo[i] = maxAmmo[i];
+    for (int i = 0; i < MAX_BOTS; i++) spawn_bot(&bots[i], i);
     for (int i = 0; i < MAX_PARTS; i++) parts[i].life = 0.0f;
+    for (int i = 0; i < MAX_TRACERS; i++) tracers[i].life = 0.0f;
 }
 
 // =========================================================
-// MOTOR 3D: CLIPPING, LINTERNA 3D DINAMICA Y CICLO 24 HORAS
+// MOTOR 3D Y RENDERIZADO DEL MODELO AK47.OBJ
 // =========================================================
 static V3 to_cam(V3 p)
 {
     float dx = p.x - camX, dy = p.y - camY, dz = p.z - camZ;
-    float cx = dx * cosCY - dz * sinCY;
-    float cz = dx * sinCY + dz * cosCY;
-    return v3(cx, dy * cosCP - cz * sinCP, dy * sinCP + cz * cosCP);
+    float cx = dx * cosY - dz * sinY, cz = dx * sinY + dz * cosY;
+    return v3(cx, dy * cosP - cz * sinP, dy * sinP + cz * cosP);
 }
 
 static int clip_uv(const V3UV *in, int n, V3UV *out, int pl, float lx, float ly)
@@ -349,12 +561,11 @@ static int clip_uv(const V3UV *in, int n, V3UV *out, int pl, float lx, float ly)
     for (int i = 0; i < n; i++) {
         V3UV a = in[i], b = in[(i + 1) % n];
         float da = 0.0f, db = 0.0f;
-        if (pl == 0)      { da = a.z - NEAR_Z;     db = b.z - NEAR_Z; }
-        else if (pl == 1) { da = a.x + a.z * lx;   db = b.x + b.z * lx; }
-        else if (pl == 2) { da = a.z * lx - a.x;   db = b.z * lx - b.x; }
-        else if (pl == 3) { da = a.y + a.z * ly;   db = b.y + b.z * ly; }
-        else              { da = a.z * ly - a.y;   db = b.z * ly - b.y; }
-
+        if (pl == 0)      { da = a.z - NEAR_Z;   db = b.z - NEAR_Z; }
+        else if (pl == 1) { da = a.x + a.z * lx; db = b.x + b.z * lx; }
+        else if (pl == 2) { da = a.z * lx - a.x; db = b.z * lx - b.x; }
+        else if (pl == 3) { da = a.y + a.z * ly; db = b.y + b.z * ly; }
+        else              { da = a.z * ly - a.y; db = b.z * ly - b.y; }
         int ai = (da >= 0.0f), bi = (db >= 0.0f);
         if (ai && m < 15) out[m++] = a;
         if (ai != bi && m < 15) {
@@ -362,22 +573,19 @@ static int clip_uv(const V3UV *in, int n, V3UV *out, int pl, float lx, float ly)
             float t = (fabsf(den) > 1e-6f) ? (da / den) : 0.0f;
             if (t < 0.0f) t = 0.0f;
             if (t > 1.0f) t = 1.0f;
-            out[m++] = (V3UV){
-                a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t,
-                a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t
-            };
+            out[m++] = (V3UV){a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t,
+                              a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t};
         }
     }
     return m;
 }
 
-static void draw_cam_poly(const V3UV *c, int n, int tex, float shade, int r, int g, int b, int useLight)
+static void draw_cam_poly(const V3UV *c, int n, int tex, float shade, int r, int g, int b, int useFog)
 {
     V3UV A[16], B[16];
     float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
     float lx = (hw / focal) * 1.05f, ly = (hh / focal) * 1.05f;
     for (int i = 0; i < n; i++) A[i] = c[i];
-
     int m = clip_uv(A, n, B, 0, lx, ly);
     m = clip_uv(B, m, A, 1, lx, ly);
     m = clip_uv(A, m, B, 2, lx, ly);
@@ -385,59 +593,37 @@ static void draw_cam_poly(const V3UV *c, int n, int tex, float shade, int r, int
     m = clip_uv(A, m, B, 4, lx, ly);
     if (m < 3) return;
 
-    float sx[16], sy[16], cx = 0, cy = 0, cz = 0;
+    float fog = 1.0f, sx[16], sy[16];
+    if (useFog) {
+        float d = 0.0f;
+        for (int i = 0; i < m; i++) d += B[i].z;
+        fog = 1.0f - (d / m) / FOG_FAR;
+        if (fog < 0.0f) fog = 0.0f;
+        if (fog > 1.0f) fog = 1.0f;
+    }
     for (int i = 0; i < m; i++) {
-        cx += B[i].x; cy += B[i].y; cz += B[i].z;
         sx[i] = hw + (B[i].x / B[i].z) * focal;
         sy[i] = hh - (B[i].y / B[i].z) * focal;
     }
-    cx /= m; cy /= m; cz /= m;
-
-    float light = 1.0f;
-    float fog = 1.0f;
-    if (useLight) {
-        float dist = sqrtf(cx * cx + cy * cy + cz * cz);
-        fog = 1.0f - cz / FOG_FAR;
-        if (fog < 0.0f) fog = 0.0f;
-        if (fog > 1.0f) fog = 1.0f;
-
-        float flash = 0.0f;
-        if (flashlightOn && dist > 0.1f && dist < 32.0f) {
-            float spot = cz / dist;
-            if (spot > 0.78f) {
-                float cone = (spot - 0.78f) / 0.22f;
-                float att = 1.0f - dist / 32.0f;
-                flash = cone * cone * att * 1.35f;
-            }
-        }
-        light = shade * (0.14f + 0.86f * sunAmt + flash);
-        if (light > 1.25f) light = 1.25f;
-    }
-
     if (tex >= 0 && tex < NUM_TEX) {
-        float lum = light * (0.25f + 0.75f * fog);
+        float lum = shade * (0.35f + 0.65f * fog);
         u64 tc = col((int)(r * 0.5f * lum), (int)(g * 0.5f * lum), (int)(b * 0.5f * lum));
         GSTEXTURE *tx = &textures[tex];
-        for (int i = 1; i < m - 1; i++) {
-            gsKit_prim_triangle_texture_3d(
-                gs, tx,
-                sx[0], sy[0], 0, B[0].u, B[0].v,
-                sx[i], sy[i], 0, B[i].u, B[i].v,
-                sx[i + 1], sy[i + 1], 0, B[i + 1].u, B[i + 1].v, tc
-            );
-        }
+        for (int i = 1; i < m - 1; i++)
+            gsKit_prim_triangle_texture_3d(gs, tx, sx[0], sy[0], 0, B[0].u, B[0].v,
+                sx[i], sy[i], 0, B[i].u, B[i].v, sx[i + 1], sy[i + 1], 0, B[i + 1].u, B[i + 1].v, tc);
     } else {
-        int fr = (int)(skyBR + (r * light - skyBR) * fog);
-        int fg = (int)(skyBG + (g * light - skyBG) * fog);
-        int fb = (int)(skyBB + (b * light - skyBB) * fog);
-        if (!useLight) { fr = (int)(r * shade); fg = (int)(g * shade); fb = (int)(b * shade); }
+        int fr = (int)(skyBR + (r * shade - skyBR) * fog);
+        int fg = (int)(skyBG + (g * shade - skyBG) * fog);
+        int fb = (int)(skyBB + (b * shade - skyBB) * fog);
+        if (!useFog) { fr = (int)(r * shade); fg = (int)(g * shade); fb = (int)(b * shade); }
         u64 fc = col(fr, fg, fb);
         for (int i = 1; i < m - 1; i++)
             gsKit_prim_triangle(gs, sx[0], sy[0], sx[i], sy[i], sx[i + 1], sy[i + 1], 0, fc);
     }
 }
 
-static void draw_world_quad(const V3 *w, int tex, float shade, int r, int g, int b)
+static void draw_quad(const V3 *w, int tex, float shade, int r, int g, int b)
 {
     static const float uv[4][2] = {{0.5f, 0.5f}, {63.5f, 0.5f}, {63.5f, 63.5f}, {0.5f, 63.5f}};
     V3UV c[4];
@@ -454,6 +640,12 @@ static int cmp_faces(const void *a, const void *b)
     return (da < db) - (da > db);
 }
 
+static int cmp_obj(const void *a, const void *b)
+{
+    float za = ((const ObjSort *)a)->z, zb = ((const ObjSort *)b)->z;
+    return (za < zb) - (za > zb);
+}
+
 static void push_face(V3 p0, V3 p1, V3 p2, V3 p3, V3 n, int tex, float shade, int r, int g, int b)
 {
     if (nfaces >= MAX_FACES) return;
@@ -467,110 +659,99 @@ static void push_face(V3 p0, V3 p1, V3 p2, V3 p3, V3 n, int tex, float shade, in
     f->distSq = dx * dx + dy * dy + dz * dz;
 }
 
-static int frustum_skip(float x, float z, float rad)
+static int f_skip(float x, float z, float rad)
 {
     float dx = x - camX, dz = z - camZ;
     if (dx * dx + dz * dz > (FOG_FAR + rad) * (FOG_FAR + rad)) return 1;
-    float cz = dx * sinCY + dz * cosCY;
+    float cz = dx * sinY + dz * cosY;
     if (cz < -(rad + 1.5f)) return 1;
-    float cx = dx * cosCY - dz * sinCY;
-    float lim = (gs->Width * 0.5f / focal) * 1.15f;
-    if (fabsf(cx) > cz * lim + rad + 2.0f) return 1;
+    float cx = dx * cosY - dz * sinY;
+    if (fabsf(cx) > cz * ((gs->Width * 0.5f / focal) * 1.15f) + rad + 2.0f) return 1;
     return 0;
 }
 
 static void add_aabb(float x, float y0, float z, float sx, float sz, float y1, int tex, int r, int g, int b, int bot)
 {
-    if (frustum_skip(x, z, sx + sz)) return;
-    push_face(v3(x - sx, y1, z - sz), v3(x + sx, y1, z - sz), v3(x + sx, y1, z + sz), v3(x - sx, y1, z + sz), v3(0, 1, 0), tex, 1.00f, r, g, b);
+    if (f_skip(x, z, sx + sz)) return;
+    push_face(v3(x - sx, y1, z - sz), v3(x + sx, y1, z - sz), v3(x + sx, y1, z + sz), v3(x - sx, y1, z + sz), v3(0, 1, 0), tex, 1.0f, r, g, b);
     if (bot)
-        push_face(v3(x - sx, y0, z + sz), v3(x + sx, y0, z + sz), v3(x + sx, y0, z - sz), v3(x - sx, y0, z - sz), v3(0, -1, 0), tex, 0.50f, r, g, b);
-    push_face(v3(x + sx, y0, z - sz), v3(x + sx, y0, z + sz), v3(x + sx, y1, z + sz), v3(x + sx, y1, z - sz), v3(1, 0, 0), tex, 0.70f, r, g, b);
-    push_face(v3(x - sx, y0, z + sz), v3(x - sx, y0, z - sz), v3(x - sx, y1, z - sz), v3(x - sx, y1, z + sz), v3(-1, 0, 0), tex, 0.70f, r, g, b);
+        push_face(v3(x - sx, y0, z + sz), v3(x + sx, y0, z + sz), v3(x + sx, y0, z - sz), v3(x - sx, y0, z - sz), v3(0, -1, 0), tex, 0.5f, r, g, b);
+    push_face(v3(x + sx, y0, z - sz), v3(x + sx, y0, z + sz), v3(x + sx, y1, z + sz), v3(x + sx, y1, z - sz), v3(1, 0, 0), tex, 0.68f, r, g, b);
+    push_face(v3(x - sx, y0, z + sz), v3(x - sx, y0, z - sz), v3(x - sx, y1, z - sz), v3(x - sx, y1, z + sz), v3(-1, 0, 0), tex, 0.68f, r, g, b);
     push_face(v3(x + sx, y0, z + sz), v3(x - sx, y0, z + sz), v3(x - sx, y1, z + sz), v3(x + sx, y1, z + sz), v3(0, 0, 1), tex, 0.85f, r, g, b);
     push_face(v3(x - sx, y0, z - sz), v3(x + sx, y0, z - sz), v3(x + sx, y1, z - sz), v3(x - sx, y1, z - sz), v3(0, 0, -1), tex, 0.85f, r, g, b);
 }
 
-// Extremidad articulada para CJ humano y Zombies detallados
-static void add_limb(V3 piv, V3 off, V3 sz, float pX, float yY, int tex, int r, int g, int b)
+static void draw_ak47_obj_viewmodel(float bx, float by, float bz)
 {
-    float sp = sinf(pX), cp = cosf(pX), sy = sinf(yY), cy = cosf(yY);
-    V3 pts[8];
-    for (int i = 0; i < 8; i++) {
-        float ax = off.x + ((i & 1) ? sz.x : -sz.x);
-        float ay = off.y + ((i & 2) ? sz.y : -sz.y);
-        float az = off.z + ((i & 4) ? sz.z : -sz.z);
-        float by = ay * cp + az * sp, bz = -ay * sp + az * cp;
-        pts[i] = v3(piv.x + ax * cy + bz * sy, piv.y + by, piv.z - ax * sy + bz * cy);
+    float s = objFlip180 ? -1.0f : 1.0f;
+    float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
+
+    for (int i = 0; i < nObjT; i++) {
+        V3 va = objV[objT[i].a], vb = objV[objT[i].b], vc = objV[objT[i].c];
+        objSort[i].idx = i;
+        objSort[i].z = bz + (va.z + vb.z + vc.z) * (s / 3.0f);
     }
-    static const int q[6][4] = {{2,3,7,6},{4,5,1,0},{1,5,7,3},{4,0,2,6},{5,4,6,7},{0,1,3,2}};
-    static const float ln[6][3] = {{0,1,0},{0,-1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
-    static const float sh[6] = {1.0f, 0.55f, 0.72f, 0.72f, 0.88f, 0.80f};
-    for (int f = 0; f < 6; f++) {
-        float nx = ln[f][0], ny = ln[f][1], nz = ln[f][2];
-        float ny2 = ny * cp + nz * sp, nz2 = -ny * sp + nz * cp;
-        V3 wn = v3(nx * cy + nz2 * sy, ny2, -nx * sy + nz2 * cy);
-        push_face(pts[q[f][0]], pts[q[f][1]], pts[q[f][2]], pts[q[f][3]], wn, tex, sh[f], r, g, b);
+    qsort(objSort, nObjT, sizeof(ObjSort), cmp_obj);
+
+    for (int i = 0; i < nObjT; i++) {
+        const ObjTri *t = &objT[objSort[i].idx];
+        V3 p[3] = { objV[t->a], objV[t->b], objV[t->c] };
+        float sx[3], sy[3];
+        int ok = 1;
+        for (int k = 0; k < 3; k++) {
+            float vx1 = bx + p[k].x * s;
+            float vy1 = by + p[k].y;
+            float vz1 = bz + p[k].z * s;
+            if (vz1 < 0.08f) { ok = 0; break; }
+            sx[k] = hw + (vx1 / vz1) * focal;
+            sy[k] = hh - (vy1 / vz1) * focal;
+        }
+        if (!ok) continue;
+        float ndl = fabsf(t->nx * 0.35f + t->ny * 0.80f - t->nz * 0.45f);
+        float sh = 0.48f + 0.52f * ndl;
+        gsKit_prim_triangle(gs, sx[0], sy[0], sx[1], sy[1], sx[2], sy[2], 0,
+                            col((int)(t->r * sh), (int)(t->g * sh), (int)(t->b * sh)));
     }
 }
 
-// Dibuja humano estatura real (1.82m): isZombie = 0 (CJ detallado), 1 (Zombie detallado)
-static void draw_human(float x, float y, float z, float yaw, float cycle, float spd,
-                       int isZombie, int flash, int hasCrowbar, int swing, int crouchPose)
+static void draw_weapon(void)
 {
-    if (frustum_skip(x, z, 1.5f)) return;
-    float sq = crouchPose ? 0.68f : 1.0f;
-    float legAng = sinf(cycle) * (spd * 0.085f);
-    float armAng = isZombie ? (1.35f + sinf(cycle * 0.7f) * 0.18f) : (-legAng * 0.9f);
-    float rArmAng = isZombie ? (1.35f - sinf(cycle * 0.7f) * 0.18f) : (swing ? 1.55f : armAng);
+    if (zoomed && curWpn == W_AWP) return;
+    float dip = (reloadT > 0.0f) ? sinf(reloadT * 3.14159f) * 0.14f : 0.0f;
+    float bx = 0.23f + cosf(walkBob * 0.5f) * 0.01f;
+    float by = -0.21f + sinf(walkBob) * 0.012f - dip;
+    float bz = 0.52f - recoil;
 
-    float hipY = y + 0.88f * sq, torY = y + 1.22f * sq, shY = y + 1.44f * sq, headY = y + 1.68f * sq;
-    float sy = sinf(yaw), cy = cosf(yaw);
-    #define JN(lx, jy, lz) v3(x + (lx)*cy + (lz)*sy, jy, z - (lx)*sy + (lz)*cy)
-
-    int tr = flash ? 255 : (isZombie ? 190 : 242);
-    int tg = flash ? 255 : (isZombie ? 200 : 242);
-    int tb = flash ? 255 : (isZombie ? 185 : 246);
-    int sr = flash ? 255 : (isZombie ? 105 : 138);
-    int sg = flash ? 255 : (isZombie ? 142 : 85);
-    int sb = flash ? 255 : (isZombie ? 92  : 54);
-    int jr = flash ? 255 : (isZombie ? 55  : 42);
-    int jg = flash ? 255 : (isZombie ? 62  : 78);
-    int jb = flash ? 255 : (isZombie ? 52  : 145);
-
-    // Piernas largas estatura humana + zapatos/zapatillas
-    add_limb(JN(-0.13f, hipY, 0), v3(0, -0.34f * sq, 0), v3(0.095f, 0.34f * sq, 0.095f),  legAng, yaw, -1, jr, jg, jb);
-    add_limb(JN( 0.13f, hipY, 0), v3(0, -0.34f * sq, 0), v3(0.095f, 0.34f * sq, 0.095f), -legAng, yaw, -1, jr, jg, jb);
-    add_limb(JN(-0.13f, hipY, 0), v3(0, -0.76f * sq, 0.04f), v3(0.10f, 0.08f, 0.14f),  legAng, yaw, -1, isZombie ? 40 : 235, isZombie ? 40 : 235, isZombie ? 40 : 240);
-    add_limb(JN( 0.13f, hipY, 0), v3(0, -0.76f * sq, 0.04f), v3(0.10f, 0.08f, 0.14f), -legAng, yaw, -1, isZombie ? 40 : 235, isZombie ? 40 : 235, isZombie ? 40 : 240);
-
-    // Torso (camisa zombie texturizada o musculosa blanca CJ)
-    add_limb(JN(0, torY, 0), v3(0, 0, 0), v3(0.24f, 0.28f * sq, 0.13f), 0, yaw, isZombie ? TEX_ZOMBIE : -1, tr, tg, tb);
-
-    // Cabeza + pelo / ojos rojos de zombie
-    add_limb(JN(0, headY, 0), v3(0, 0, 0), v3(0.14f, 0.15f, 0.14f), 0, yaw, -1, sr, sg, sb);
-    add_limb(JN(0, headY, 0), v3(0, 0.13f, 0), v3(0.145f, 0.05f, 0.145f), 0, yaw, -1, 25, 22, 20);
-    add_limb(JN(0, headY, 0), v3(0, 0.03f, 0.14f), v3(0.10f, 0.03f, 0.02f), 0, yaw, -1,
-             isZombie ? 255 : 18, isZombie ? 30 : 18, isZombie ? 20 : 22);
-
-    // Brazos articulados + Barreta Half-Life o Pistola en 3P
-    add_limb(JN(-0.31f, shY, 0), v3(0, -0.28f * sq, 0), v3(0.08f, 0.28f * sq, 0.08f), armAng, yaw, -1, sr, sg, sb);
-    add_limb(JN( 0.31f, shY, 0), v3(0, -0.28f * sq, 0), v3(0.08f, 0.28f * sq, 0.08f), rArmAng, yaw, -1, sr, sg, sb);
-    if (!isZombie && hasCrowbar) {
-        add_limb(JN(0.31f, shY, 0), v3(0, -0.58f * sq, 0.18f), v3(0.025f, 0.025f, 0.28f), rArmAng, yaw, -1, 195, 25, 25);
-        add_limb(JN(0.31f, shY, 0), v3(0, -0.58f * sq, 0.46f), v3(0.03f,  0.06f,  0.05f), rArmAng, yaw, -1, 200, 205, 215);
-    } else if (!isZombie) {
-        add_limb(JN(0.31f, shY, 0), v3(0, -0.58f * sq, 0.10f), v3(0.04f, 0.05f, 0.12f), rArmAng, yaw, -1, 45, 48, 52);
+    if (curWpn == W_AK47 && objLoaded) {
+        draw_ak47_obj_viewmodel(bx, by, bz);
+    } else {
+        // Respaldo / AWP
+        int r = (curWpn == W_AWP) ? 65 : 145, g = (curWpn == W_AWP) ? 115 : 88, b = (curWpn == W_AWP) ? 55 : 42;
+        V3UV q[4];
+        V3 c = v3(bx, by, bz);
+        q[0] = (V3UV){c.x - 0.03f, c.y + 0.04f, c.z - 0.15f, 0, 0};
+        q[1] = (V3UV){c.x + 0.03f, c.y + 0.04f, c.z - 0.15f, 0, 0};
+        q[2] = (V3UV){c.x + 0.03f, c.y + 0.04f, c.z + 0.25f, 0, 0};
+        q[3] = (V3UV){c.x - 0.03f, c.y + 0.04f, c.z + 0.25f, 0, 0};
+        draw_cam_poly(q, 4, -1, 1.0f, r, g, b, 0);
     }
-    #undef JN
+
+    if (muzzleT > 0.0f) {
+        V3UV f[3];
+        f[0] = (V3UV){bx - 0.05f, by + 0.02f, bz + 0.42f, 0, 0};
+        f[1] = (V3UV){bx + 0.05f, by + 0.02f, bz + 0.42f, 0, 0};
+        f[2] = (V3UV){bx,         by + 0.11f, bz + 0.42f, 0, 0};
+        draw_cam_poly(f, 3, -1, 1.0f, 255, 235, 95, 0);
+    }
 }
 
 // =========================================================
-// COLISIONES, RAYCAST, ARMAS Y IA ZOMBIE
+// FISICAS, DISPARO Y BOTS
 // =========================================================
 static float ray_box(V3 o, V3 d, float minx, float maxx, float miny, float maxy, float minz, float maxz)
 {
-    float tmin = 0.0f, tmax = 75.0f;
+    float tmin = 0.0f, tmax = 90.0f;
     float *ov = &o.x, *dv = &d.x;
     float mn[3] = {minx, miny, minz}, mx[3] = {maxx, maxy, maxz};
     for (int i = 0; i < 3; i++) {
@@ -588,232 +769,115 @@ static float ray_box(V3 o, V3 d, float minx, float maxx, float miny, float maxy,
     return (tmin > 0.0f) ? tmin : -1.0f;
 }
 
-static void spawn_sparks(float x, float y, float z, int n, int r, int g, int b)
+static void sparks(float x, float y, float z, int n, int r, int g, int b)
 {
     for (int i = 0; i < MAX_PARTS && n > 0; i++) {
         if (parts[i].life <= 0.0f) {
-            parts[i] = (Part){x, y, z, ((rand() % 200) - 100) * 0.06f, (rand() % 90) * 0.07f + 1.5f,
-                              ((rand() % 200) - 100) * 0.06f, 0.36f, (unsigned char)r, (unsigned char)g, (unsigned char)b};
+            parts[i] = (Part){x, y, z, ((rand() % 200) - 100) * 0.06f, (rand() % 80) * 0.07f + 1.4f,
+                              ((rand() % 200) - 100) * 0.06f, 0.34f, (unsigned char)r, (unsigned char)g, (unsigned char)b};
             n--;
         }
     }
 }
 
-static void collide_ent(float *ex, float *ez, float ey, float h, float *evx, float *evz, float r)
+static void add_tr(V3 a, V3 b, int r, int g, int bl)
+{
+    for (int i = 0; i < MAX_TRACERS; i++) {
+        if (tracers[i].life <= 0.0f) {
+            tracers[i] = (Tracer){a, b, 0.07f, (unsigned char)r, (unsigned char)g, (unsigned char)bl};
+            return;
+        }
+    }
+}
+
+static void shoot(void)
+{
+    if (reloadT > 0.0f) return;
+    if (ammo[curWpn] <= 0) { reloadT = 1.15f; return; }
+    ammo[curWpn]--;
+    fireCd = wRate[curWpn];
+    recoil = (curWpn == W_AWP) ? 0.14f : 0.06f;
+    muzzleT = 0.05f;
+
+    V3 orig = v3(camX, camY, camZ), dir = v3(sinY * cosP, sinP, cosY * cosP);
+    float best = 85.0f;
+    int hitK = 0, hitI = -1;
+    if (dir.y < -1e-4f) {
+        float tf = -orig.y / dir.y;
+        if (tf > 0.0f && tf < best) best = tf;
+    }
+    for (int i = 0; i < nboxes; i++) {
+        const Box *b = &boxes[i];
+        float t = ray_box(orig, dir, b->x - b->sx, b->x + b->sx, b->y0, b->y0 + b->h, b->z - b->sz, b->z + b->sz);
+        if (t > 0.0f && t < best) { best = t; hitK = 1; hitI = i; }
+    }
+    for (int i = 0; i < MAX_BOTS; i++) {
+        Bot *bt = &bots[i];
+        if (!bt->active) continue;
+        float tb = ray_box(orig, dir, bt->x - 0.42f, bt->x + 0.42f, bt->y, bt->y + 1.4f, bt->z - 0.42f, bt->z + 0.42f);
+        if (tb > 0.0f && tb < best) { best = tb; hitK = 2; hitI = i; }
+        float th = ray_box(orig, dir, bt->x - 0.26f, bt->x + 0.26f, bt->y + 1.4f, bt->y + 1.9f, bt->z - 0.26f, bt->z + 0.26f);
+        if (th > 0.0f && th < best) { best = th; hitK = 3; hitI = i; }
+    }
+
+    V3 hpP = v3(orig.x + dir.x * best, orig.y + dir.y * best, orig.z + dir.z * best);
+    V3 rightW = v3(cosY, 0.0f, -sinY);
+    V3 muz = v3(camX + dir.x * 0.6f + rightW.x * 0.22f, camY + dir.y * 0.6f - 0.14f, camZ + dir.z * 0.6f + rightW.z * 0.22f);
+    add_tr(muz, hpP, 255, 235, 110);
+
+    if (hitK == 1) sparks(hpP.x, hpP.y, hpP.z, 5, 240, 210, 120);
+    else if ((hitK == 2 || hitK == 3) && hitI >= 0) {
+        Bot *bt = &bots[hitI];
+        bt->hp -= wDmg[curWpn] * ((hitK == 3) ? 2 : 1);
+        bt->flashT = 0.12f; hitmarkT = 0.14f;
+        sparks(hpP.x, hpP.y, hpP.z, 8, (hitK == 3) ? 255 : 220, (hitK == 3) ? 220 : 50, 40);
+        if (bt->hp <= 0) {
+            bt->active = 0; bt->respT = 3.5f; kills++;
+            sparks(bt->x, bt->y + 1.0f, bt->z, 16, 255, 80, 30);
+        }
+    }
+    if (ammo[curWpn] <= 0) reloadT = 1.15f;
+}
+
+static float dead(float v) { return (fabsf(v) < 0.2f) ? 0.0f : v; }
+
+static void collide(float h)
 {
     for (int i = 0; i < nboxes; i++) {
         const Box *b = &boxes[i];
-        if (fabsf(*ex - b->x) > 8.0f || fabsf(*ez - b->z) > 8.0f) continue;
         float top = b->y0 + b->h;
-        if (ey >= top - STEP_H || (ey + h) <= b->y0) continue;
-        float minx = b->x - b->sx - r, maxx = b->x + b->sx + r;
-        float minz = b->z - b->sz - r, maxz = b->z + b->sz + r;
-        if (*ex > minx && *ex < maxx && *ez > minz && *ez < maxz) {
-            float dl = *ex - minx, dr = maxx - *ex, dd = *ez - minz, du = maxz - *ez;
+        if (footY >= top - STEP_H || (footY + h) <= b->y0) continue;
+        float minx = b->x - b->sx - PR, maxx = b->x + b->sx + PR;
+        float minz = b->z - b->sz - PR, maxz = b->z + b->sz + PR;
+        if (camX > minx && camX < maxx && camZ > minz && camZ < maxz) {
+            float dl = camX - minx, dr = maxx - camX, dd = camZ - minz, du = maxz - camZ;
             float m = dl;
             int k = 0;
             if (dr < m) { m = dr; k = 1; }
             if (dd < m) { m = dd; k = 2; }
             if (du < m) { k = 3; }
-            if (k == 0) { *ex = minx; *evx = 0; }
-            else if (k == 1) { *ex = maxx; *evx = 0; }
-            else if (k == 2) { *ez = minz; *evz = 0; }
-            else { *ez = maxz; *evz = 0; }
+            if (k == 0) { camX = minx; vx = 0; }
+            else if (k == 1) { camX = maxx; vx = 0; }
+            else if (k == 2) { camZ = minz; vz = 0; }
+            else { camZ = maxz; vz = 0; }
         }
     }
 }
 
-static float ground_at(float x, float y, float z)
+static float ground_at(void)
 {
     float g = 0.0f;
     for (int i = 0; i < nboxes; i++) {
         const Box *b = &boxes[i];
-        if (fabsf(x - b->x) > 8.0f || fabsf(z - b->z) > 8.0f) continue;
         float top = b->y0 + b->h;
-        if (fabsf(x - b->x) <= b->sx + PR && fabsf(z - b->z) <= b->sz + PR &&
-            y >= top - STEP_H && top > g) {
+        if (fabsf(camX - b->x) <= b->sx + PR && fabsf(camZ - b->z) <= b->sz + PR &&
+            footY >= top - STEP_H && top > g) {
             g = top;
         }
     }
     return g;
 }
 
-static void attack(void)
-{
-    V3 dir = v3(sinCY * cosCP, sinCP, cosCY * cosCP);
-    V3 orig = v3(camX, camY, camZ);
-
-    if (curWpn == 0) {
-        // BARRETA DE HALF-LIFE (Cuerpo a cuerpo con fuerte empuje fisico)
-        fireCd = 0.34f;
-        swingT = 0.28f;
-        float best = firstPerson ? 2.9f : 5.5f;
-        for (int i = 0; i < MAX_ZOMBIES; i++) {
-            Zombie *zm = &zombies[i];
-            if (!zm->active) continue;
-            float t = ray_box(orig, dir, zm->x - 0.55f, zm->x + 0.55f, zm->y, zm->y + 1.9f, zm->z - 0.55f, zm->z + 0.55f);
-            if (t > 0.0f && t < best) {
-                zm->hp -= 55;
-                zm->vx += dir.x * 11.0f;
-                zm->vz += dir.z * 11.0f;
-                zm->vy = 4.2f;
-                zm->flashT = 0.14f;
-                zm->alert = 1;
-                hitmarkT = 0.15f;
-                spawn_sparks(zm->x, zm->y + 1.2f, zm->z, 10, 210, 25, 25);
-                if (zm->hp <= 0) {
-                    zm->active = 0;
-                    zm->respawnT = 6.0f;
-                    kills++;
-                    spawn_sparks(zm->x, zm->y + 1.0f, zm->z, 18, 180, 20, 20);
-                }
-            }
-        }
-    } else {
-        // PISTOLA DAYZ (Atrae zombies cercanos por ruido!)
-        if (reloadT > 0.0f || ammo <= 0) {
-            if (ammo <= 0 && reloadT <= 0.0f) reloadT = 1.2f;
-            return;
-        }
-        ammo--;
-        fireCd = 0.22f;
-        muzzleT = 0.06f;
-
-        // Ruido alerta zombies a 35 metros
-        for (int i = 0; i < MAX_ZOMBIES; i++) {
-            float dx = zombies[i].x - plX, dz = zombies[i].z - plZ;
-            if (dx * dx + dz * dz < 35.0f * 35.0f) zombies[i].alert = 1;
-        }
-
-        float best = 70.0f;
-        int hitZ = -1, headshot = 0;
-        if (dir.y < -1e-4f) {
-            float tf = -orig.y / dir.y;
-            if (tf > 0.0f && tf < best) best = tf;
-        }
-        for (int i = 0; i < nboxes; i++) {
-            const Box *b = &boxes[i];
-            float t = ray_box(orig, dir, b->x - b->sx, b->x + b->sx, b->y0, b->y0 + b->h, b->z - b->sz, b->z + b->sz);
-            if (t > 0.0f && t < best) best = t;
-        }
-        for (int i = 0; i < MAX_ZOMBIES; i++) {
-            Zombie *zm = &zombies[i];
-            if (!zm->active) continue;
-            float tb = ray_box(orig, dir, zm->x - 0.40f, zm->x + 0.40f, zm->y, zm->y + 1.48f, zm->z - 0.40f, zm->z + 0.40f);
-            if (tb > 0.0f && tb < best) { best = tb; hitZ = i; headshot = 0; }
-            float th = ray_box(orig, dir, zm->x - 0.26f, zm->x + 0.26f, zm->y + 1.48f, zm->y + 1.92f, zm->z - 0.26f, zm->z + 0.26f);
-            if (th > 0.0f && th < best) { best = th; hitZ = i; headshot = 1; }
-        }
-
-        trA = v3(plX + cosCY * 0.2f + dir.x * 0.6f, plY + 1.38f + dir.y * 0.4f, plZ - sinCY * 0.2f + dir.z * 0.6f);
-        trB = v3(orig.x + dir.x * best, orig.y + dir.y * best, orig.z + dir.z * best);
-        tracerOn = 1; trT = 0.07f;
-
-        if (hitZ >= 0) {
-            Zombie *zm = &zombies[hitZ];
-            zm->hp -= headshot ? 105 : 42;
-            zm->vx += dir.x * 7.5f;
-            zm->vz += dir.z * 7.5f;
-            zm->vy = 2.5f;
-            zm->flashT = 0.12f;
-            zm->alert = 1;
-            hitmarkT = 0.14f;
-            spawn_sparks(trB.x, trB.y, trB.z, 10, headshot ? 255 : 200, headshot ? 210 : 25, 25);
-            if (zm->hp <= 0) {
-                zm->active = 0;
-                zm->respawnT = 6.0f;
-                kills++;
-                spawn_sparks(zm->x, zm->y + 1.0f, zm->z, 18, 180, 20, 20);
-            }
-        } else {
-            spawn_sparks(trB.x, trB.y, trB.z, 5, 240, 210, 120);
-        }
-        if (ammo <= 0) reloadT = 1.2f;
-    }
-}
-
-static void update_zombies(void)
-{
-    // Rango de deteccion realista segun hora del dia, sigilo y linterna
-    float detectR = (sunAmt > 0.5f) ? 24.0f : (flashlightOn ? 22.0f : 9.0f);
-    if (crouch) detectR *= 0.6f;
-
-    for (int i = 0; i < MAX_ZOMBIES; i++) {
-        Zombie *zm = &zombies[i];
-        if (!zm->active) {
-            zm->respawnT -= DT;
-            if (zm->respawnT <= 0.0f) {
-                zm->x = zm->homeX; zm->z = zm->homeZ; zm->y = 0.0f;
-                zm->hp = 100; zm->active = 1; zm->alert = 0;
-            }
-            continue;
-        }
-        if (zm->flashT > 0.0f) zm->flashT -= DT;
-        if (zm->atkCd > 0.0f) zm->atkCd -= DT;
-
-        float dx = plX - zm->x, dz = plZ - zm->z;
-        float dist = sqrtf(dx * dx + dz * dz);
-        if (dist < detectR) zm->alert = 1;
-        else if (dist > 38.0f) zm->alert = 0;
-
-        float tx = 0.0f, tz = 0.0f;
-        if (zm->alert && dist > 1.05f) {
-            tx = (dx / dist) * 3.8f;
-            tz = (dz / dist) * 3.8f;
-            zm->yaw = atan2f(dx, dz);
-        } else if (!zm->alert) {
-            zm->dirT -= DT;
-            if (zm->dirT <= 0.0f) {
-                zm->yaw = (rand() % 628) * 0.01f;
-                zm->dirT = 2.0f + (rand() % 3);
-            }
-            tx = sinf(zm->yaw) * 1.4f;
-            tz = cosf(zm->yaw) * 1.4f;
-        }
-
-        zm->vx += (tx - zm->vx) * 6.0f * DT;
-        zm->vz += (tz - zm->vz) * 6.0f * DT;
-        float oldX = zm->x, oldZ = zm->z;
-        zm->x += zm->vx * DT;
-        zm->z += zm->vz * DT;
-        collide_ent(&zm->x, &zm->z, zm->y, 1.8f, &zm->vx, &zm->vz, 0.36f);
-
-        // Si choca con una pared mientras persigue, intenta rodear lateralmente
-        if (zm->alert && fabsf(zm->x - oldX) + fabsf(zm->z - oldZ) < 0.01f) {
-            zm->x += -zm->vz * 0.4f * DT;
-            zm->z +=  zm->vx * 0.4f * DT;
-        }
-
-        float gz = ground_at(zm->x, zm->y, zm->z);
-        zm->vy -= 22.0f * DT;
-        zm->y += zm->vy * DT;
-        if (zm->y < gz) { zm->y = gz; zm->vy = 0.0f; }
-
-        float zSpd = sqrtf(zm->vx * zm->vx + zm->vz * zm->vz);
-        zm->walkPh += zSpd * 2.4f * DT;
-
-        if (dist < 1.35f && fabsf(plY - zm->y) < 1.6f && zm->atkCd <= 0.0f) {
-            hp -= 14.0f;
-            dmgFlashT = 0.25f;
-            zm->atkCd = 1.15f;
-        }
-    }
-
-    for (int i = 0; i < MAX_PARTS; i++) {
-        if (parts[i].life > 0.0f) {
-            parts[i].life -= DT;
-            parts[i].vy -= 18.0f * DT;
-            parts[i].x += parts[i].vx * DT;
-            parts[i].y += parts[i].vy * DT;
-            parts[i].z += parts[i].vz * DT;
-            if (parts[i].y < 0.05f) { parts[i].y = 0.05f; parts[i].vy *= -0.3f; }
-        }
-    }
-}
-
-// =========================================================
-// CONTROLES, RELOJ 24 HORAS Y CAMARA 1P / 3P
-// =========================================================
 static void pad_wait(void)
 {
     int s;
@@ -832,41 +896,12 @@ static void pad_start(void)
     pad_wait();
 }
 
-static void update_day_cycle(u32 btn)
-{
-    dayHour += 0.14f * DT;
-    if (btn & PAD_RIGHT) dayHour += 4.5f * DT;
-    if (btn & PAD_LEFT)  dayHour -= 4.5f * DT;
-    while (dayHour >= 24.0f) dayHour -= 24.0f;
-    while (dayHour < 0.0f)   dayHour += 24.0f;
-
-    if (dayHour >= 5.5f && dayHour < 8.0f) {
-        float t = (dayHour - 5.5f) / 2.5f;
-        sunAmt = t;
-        skyTR = (int)(12 + 28 * t); skyTG = (int)(18 + 80 * t); skyTB = (int)(45 + 135 * t);
-        skyBR = (int)(30 + 180 * t); skyBG = (int)(25 + 135 * t); skyBB = (int)(45 + 140 * t);
-    } else if (dayHour >= 8.0f && dayHour < 17.0f) {
-        sunAmt = 1.0f;
-        skyTR = 35; skyTG = 98; skyTB = 180;
-        skyBR = 165; skyBG = 195; skyBB = 220;
-    } else if (dayHour >= 17.0f && dayHour < 19.8f) {
-        float t = (dayHour - 17.0f) / 2.8f;
-        sunAmt = 1.0f - t;
-        skyTR = (int)(35 - 24 * t); skyTG = (int)(98 - 84 * t); skyTB = (int)(180 - 145 * t);
-        skyBR = (int)(165 + 65 * t - 210 * t * t); skyBG = (int)(195 - 175 * t); skyBB = (int)(220 - 190 * t);
-    } else {
-        sunAmt = 0.0f;
-        skyTR = 8; skyTG = 12; skyTB = 24;
-        skyBR = 14; skyBG = 18; skyBB = 32;
-    }
-}
-
 static void update(void)
 {
     static u32 prev = 0;
     struct padButtonStatus pad;
-    float lx = 0, ly = 0, rx = 0, ry = 0;
     u32 btn = 0, jp = 0;
+    float lx = 0, ly = 0, rx = 0, ry = 0;
 
     int ps = padGetState(0, 0);
     if (ps == PAD_STATE_DISCONN) padNeedsInit = 1;
@@ -878,251 +913,169 @@ static void update(void)
         if (padRead(0, 0, &pad) != 0) {
             btn = 0xffff ^ pad.btns;
             jp = btn & ~prev;
-            lx = (fabsf((pad.ljoy_h - 128) / 128.0f) < 0.2f) ? 0 : (pad.ljoy_h - 128) / 128.0f;
-            ly = (fabsf((128 - pad.ljoy_v) / 128.0f) < 0.2f) ? 0 : (128 - pad.ljoy_v) / 128.0f;
-            rx = (fabsf((pad.rjoy_h - 128) / 128.0f) < 0.2f) ? 0 : (pad.rjoy_h - 128) / 128.0f;
-            ry = (fabsf((128 - pad.rjoy_v) / 128.0f) < 0.2f) ? 0 : (128 - pad.rjoy_v) / 128.0f;
+            lx = dead((pad.ljoy_h - 128) / 128.0f);
+            ly = dead((128 - pad.ljoy_v) / 128.0f);
+            rx = dead((pad.rjoy_h - 128) / 128.0f);
+            ry = dead((128 - pad.rjoy_v) / 128.0f);
             prev = btn;
         }
     }
 
-    update_day_cycle(btn);
+    if (gameState == STATE_MENU) {
+        menuAng += 0.25f * DT;
+        camX = sinf(menuAng) * 20.0f; camZ = cosf(menuAng) * 20.0f; camY = 8.5f;
+        yaw = menuAng + 3.14159f; pitch = -0.26f;
+        sinY = sinf(yaw); cosY = cosf(yaw); sinP = sinf(pitch); cosP = cosf(pitch);
+        focal = baseFocal;
+        if (jp & PAD_UP)   menuCur = (menuCur + 1) % 2;
+        if (jp & PAD_DOWN) menuCur = (menuCur + 1) % 2;
+        if ((jp & (PAD_LEFT | PAD_RIGHT)) && menuCur == 1) {
+            mapIdx = 1 - mapIdx;
+            load_map(mapIdx);
+        }
+        if ((jp & PAD_CROSS && menuCur == 0) || (jp & PAD_START)) {
+            kills = 0; reset_match(); gameState = STATE_PLAY;
+        }
+        return;
+    }
 
-    if (jp & PAD_SELECT)   firstPerson = !firstPerson;
-    if (jp & PAD_CIRCLE)   flashlightOn = !flashlightOn;
-    if (jp & PAD_TRIANGLE) curWpn = (curWpn + 1) % 2;
-    if (jp & PAD_SQUARE)   crouch = !crouch;
-    if ((jp & PAD_R2) && ammo < 12 && reloadT <= 0.0f) reloadT = 1.2f;
-    if ((jp & PAD_L2) && hp < 100.0f) { hp += 30.0f; hunger += 25.0f; }
-    if (jp & PAD_START) { plX = 0; plY = 0; plZ = -18; hp = 100; hunger = 100; }
+    if (gameState == STATE_PAUSE) {
+        if (jp & PAD_UP)   pauseCur = (pauseCur + 2) % 3;
+        if (jp & PAD_DOWN) pauseCur = (pauseCur + 1) % 3;
+        if (jp & PAD_START) gameState = STATE_PLAY;
+        if (jp & PAD_CROSS) {
+            if (pauseCur == 0) gameState = STATE_PLAY;
+            else if (pauseCur == 1) { reset_match(); gameState = STATE_PLAY; }
+            else { load_map(mapIdx); gameState = STATE_MENU; }
+        }
+        return;
+    }
 
-    camYaw += rx * 2.5f * DT;
-    camPitch += ry * 2.0f * DT;
-    float pMin = firstPerson ? -1.4f : -1.0f;
-    float pMax = firstPerson ?  1.4f :  0.7f;
-    if (camPitch < pMin) camPitch = pMin;
-    if (camPitch > pMax) camPitch = pMax;
+    if (jp & PAD_START) { pauseCur = 0; gameState = STATE_PAUSE; return; }
+    if (jp & PAD_DOWN) objFlip180 = !objFlip180;
+    if (jp & PAD_TRIANGLE) { curWpn = (curWpn + 1) % NUM_WPNS; reloadT = 0; zoomed = 0; }
+    if (jp & PAD_L2) zoomed = !zoomed;
+    if ((jp & PAD_R2) && ammo[curWpn] < maxAmmo[curWpn] && reloadT <= 0.0f) reloadT = 1.15f;
+    if (jp & PAD_SQUARE) crouch = !crouch;
+
+    float aimS = zoomed ? (curWpn == W_AWP ? 0.35f : 0.65f) : 1.0f;
+    yaw += rx * 2.5f * aimS * DT; pitch += ry * 2.0f * aimS * DT;
+    if (pitch > 1.4f) pitch = 1.4f;
+    if (pitch < -1.4f) pitch = -1.4f;
 
     int moving = (fabsf(lx) > 0.05f || fabsf(ly) > 0.05f);
-    int sprint = (btn & PAD_L1) && !crouch && moving && stam > 2.0f;
-    if (sprint) stam -= 22.0f * DT;
-    else stam += 16.0f * DT;
+    int sprint = (btn & PAD_L1) && !crouch && !zoomed && moving && stam > 2.0f;
+    if (sprint) stam -= 24.0f * DT;
+    else stam += 18.0f * DT;
     if (stam < 0) stam = 0;
     if (stam > 100) stam = 100;
 
-    float spd = crouch ? 3.2f : (sprint ? 9.6f : 5.8f);
-    float sy = sinf(camYaw), cy = cosf(camYaw);
-    float tx = (sy * ly + cy * lx) * spd;
-    float tz = (cy * ly - sy * lx) * spd;
-    plVx += (tx - plVx) * 11.0f * DT;
-    plVz += (tz - plVz) * 11.0f * DT;
+    float spd = crouch ? 3.5f : (sprint ? 9.8f : 6.2f);
+    float sy = sinf(yaw), cy = cosf(yaw);
+    vx += ((sy * ly + cy * lx) * spd - vx) * 11.5f * DT;
+    vz += ((cy * ly - sy * lx) * spd - vz) * 11.5f * DT;
 
-    if (firstPerson || (btn & PAD_R1)) {
-        plYaw = camYaw;
-    } else if (moving) {
-        float ty = atan2f(tx, tz);
-        float df = ty - plYaw;
-        while (df > 3.14159f) df -= 6.28318f;
-        while (df < -3.14159f) df += 6.28318f;
-        plYaw += df * 11.0f * DT;
-    }
+    float targetEye = crouch ? EYE_CROUCH : EYE_STAND;
+    curEye += (targetEye - curEye) * 12.0f * DT;
+    camX += vx * DT; camZ += vz * DT;
+    if (camX > arenaHalf - PR) camX = arenaHalf - PR;
+    if (camX < -arenaHalf + PR) camX = -arenaHalf + PR;
+    if (camZ > arenaHalf - PR) camZ = arenaHalf - PR;
+    if (camZ < -arenaHalf + PR) camZ = -arenaHalf + PR;
+    collide(curEye + 0.15f);
 
-    plX += plVx * DT;
-    plZ += plVz * DT;
-    if (plX > ARENA - PR) plX = ARENA - PR;
-    if (plX < -ARENA + PR) plX = -ARENA + PR;
-    if (plZ > ARENA - PR) plZ = ARENA - PR;
-    if (plZ < -ARENA + PR) plZ = -ARENA + PR;
-    collide_ent(&plX, &plZ, plY, crouch ? 1.15f : 1.82f, &plVx, &plVz, PR);
+    float g = ground_at();
+    if (footY < g && footY >= g - STEP_H && vy <= 0.0f) footY = g;
+    if ((btn & PAD_CROSS) && footY <= g + 0.02f && vy <= 0.0f) vy = 7.8f;
+    vy -= 22.0f * DT; footY += vy * DT;
+    if (footY < g) { footY = g; vy = 0.0f; }
+    camY = footY + curEye;
 
-    float g = ground_at(plX, plY, plZ);
-    if (plY < g && plY >= g - STEP_H && plVy <= 0.0f) plY = g;
-    onGround = (plY <= g + 0.02f) && (plVy <= 0.0f);
-    if ((btn & PAD_CROSS) && onGround) plVy = 7.8f;
+    float targetFoc = zoomed ? (curWpn == W_AWP ? baseFocal * 2.6f : baseFocal * 1.45f) : baseFocal;
+    focal += (targetFoc - focal) * 14.0f * DT;
 
-    plVy -= 22.0f * DT;
-    plY += plVy * DT;
-    if (plY < g) {
-        if (plVy < -13.0f) { hp -= (-plVy - 13.0f) * 5.0f; dmgFlashT = 0.25f; }
-        plY = g; plVy = 0.0f; onGround = 1;
-    }
-
-    float hSpd = sqrtf(plVx * plVx + plVz * plVz);
-    if (onGround && hSpd > 0.4f) walkCycle += hSpd * 1.9f * DT;
-
-    sinCY = sinf(camYaw); cosCY = cosf(camYaw);
-    sinCP = sinf(camPitch); cosCP = cosf(camPitch);
-
-    if (firstPerson) {
-        camX = plX;
-        camY = plY + (crouch ? 1.12f : 1.72f);
-        camZ = plZ;
-    } else {
-        V3 dir = v3(sinCY * cosCP, sinCP, cosCY * cosCP);
-        V3 right = v3(cosCY, 0.0f, -sinCY);
-        V3 piv = v3(plX + right.x * 0.25f, plY + (crouch ? 1.1f : 1.55f), plZ + right.z * 0.25f);
-        V3 back = v3(-dir.x, -dir.y, -dir.z);
-        float dist = 4.1f;
-        for (int i = 0; i < nboxes; i++) {
-            const Box *b = &boxes[i];
-            float t = ray_box(piv, back, b->x - b->sx, b->x + b->sx, b->y0, b->y0 + b->h, b->z - b->sz, b->z + b->sz);
-            if (t > 0.0f && t < dist) dist = t - 0.35f;
-        }
-        if (dist < 0.8f) dist = 0.8f;
-        camX = piv.x + back.x * dist;
-        camY = piv.y + back.y * dist;
-        camZ = piv.z + back.z * dist;
-        if (camY < 0.4f) camY = 0.4f;
-    }
+    float hSpd = sqrtf(vx * vx + vz * vz);
+    if (footY <= g + 0.03f && hSpd > 0.4f) walkBob += DT * hSpd * 1.7f;
 
     if (fireCd > 0.0f) fireCd -= DT;
-    if (swingT > 0.0f) swingT -= DT;
+    if (recoil > 0.0f) recoil -= 0.45f * DT;
+    if (recoil < 0.0f) recoil = 0.0f;
     if (muzzleT > 0.0f) muzzleT -= DT;
     if (hitmarkT > 0.0f) hitmarkT -= DT;
     if (dmgFlashT > 0.0f) dmgFlashT -= DT;
-    if (trT > 0.0f) trT -= DT;
-    else tracerOn = 0;
-    if (reloadT > 0.0f) {
-        reloadT -= DT;
-        if (reloadT <= 0.0f) ammo = 12;
-    }
+    if (reloadT > 0.0f) { reloadT -= DT; if (reloadT <= 0.0f) ammo[curWpn] = maxAmmo[curWpn]; }
 
-    if ((btn & PAD_R1) && fireCd <= 0.0f) attack();
+    sinY = sinf(yaw); cosY = cosf(yaw); sinP = sinf(pitch); cosP = cosf(pitch);
+    if ((btn & PAD_R1) && fireCd <= 0.0f) shoot();
 
-    update_zombies();
-
-    hunger -= 0.35f * DT;
-    if (hunger < 0) hunger = 0;
-    if (hunger > 100) hunger = 100;
-    if (hp > 100) hp = 100;
-    if (hp <= 0.0f) {
-        plX = 0; plY = 0; plZ = -18.0f; hp = 100.0f; hunger = 100.0f;
-    }
-}
-
-// =========================================================
-// BARRETA DE HALF-LIFE DETALLADA EN 1A PERSONA + LINTERNA
-// =========================================================
-static void draw_cam_box_rot(V3 piv, V3 off, V3 sz, float pX, float yawZ, int r, int g, int b)
-{
-    float sp = sinf(pX), cp = cosf(pX), sy = sinf(yawZ), cy = cosf(yawZ);
-    V3 pts[8];
-    for (int i = 0; i < 8; i++) {
-        float ax = off.x + ((i & 1) ? sz.x : -sz.x);
-        float ay = off.y + ((i & 2) ? sz.y : -sz.y);
-        float az = off.z + ((i & 4) ? sz.z : -sz.z);
-        float by = ay * cp + az * sp, bz = -ay * sp + az * cp;
-        pts[i] = v3(piv.x + ax * cy - by * sy, piv.y + ax * sy + by * cy, piv.z + bz);
-    }
-    static const int q[6][4] = {{2,3,7,6},{4,5,1,0},{1,5,7,3},{4,0,2,6},{5,4,6,7},{0,1,3,2}};
-    static const float sh[6] = {1.0f, 0.55f, 0.72f, 0.72f, 0.85f, 0.78f};
-    for (int f = 0; f < 6; f++) {
-        V3UV quad[4];
-        for (int k = 0; k < 4; k++) {
-            V3 p = pts[q[f][k]];
-            quad[k] = (V3UV){p.x, p.y, p.z, 0, 0};
+    for (int i = 0; i < MAX_BOTS; i++) {
+        Bot *bt = &bots[i];
+        if (!bt->active) { bt->respT -= DT; if (bt->respT <= 0.0f) spawn_bot(bt, i); continue; }
+        if (bt->flashT > 0.0f) bt->flashT -= DT;
+        bt->ph += 1.2f * DT;
+        bt->x += (bt->homeX + sinf(bt->ph) * 4.5f - bt->x) * 1.4f * DT;
+        bt->z += (bt->homeZ + cosf(bt->ph * 0.8f) * 4.5f - bt->z) * 1.4f * DT;
+        float dx = camX - bt->x, dz = camZ - bt->z;
+        bt->shootCd -= DT;
+        if (dx * dx + dz * dz < 34.0f * 34.0f && bt->shootCd <= 0.0f) {
+            bt->shootCd = 1.6f + (rand() % 8) * 0.1f;
+            add_tr(v3(bt->x, bt->y + 1.4f, bt->z), v3(camX, camY - 0.2f, camZ), 255, 65, 45);
+            if ((rand() % 100) < 28) { hp -= 8.0f; dmgFlashT = 0.22f; }
         }
-        draw_cam_poly(quad, 4, -1, sh[f], r, g, b, 0);
     }
+    for (int i = 0; i < MAX_PARTS; i++) {
+        if (parts[i].life > 0.0f) {
+            parts[i].life -= DT; parts[i].vy -= 18.0f * DT;
+            parts[i].x += parts[i].vx * DT; parts[i].y += parts[i].vy * DT; parts[i].z += parts[i].vz * DT;
+            if (parts[i].y < 0.05f) { parts[i].y = 0.05f; parts[i].vy *= -0.3f; }
+        }
+    }
+    for (int i = 0; i < MAX_TRACERS; i++) if (tracers[i].life > 0.0f) tracers[i].life -= DT;
+    if (hp <= 0.0f) reset_match();
 }
 
-static void draw_fp_weapons(void)
-{
-    if (!firstPerson) return;
-
-    float bobX = cosf(walkCycle * 0.5f) * 0.012f;
-    float bobY = sinf(walkCycle) * 0.014f;
-
-    // Linterna en mano izquierda
-    if (flashlightOn) {
-        V3 fp = v3(-0.26f + bobX, -0.22f + bobY, 0.45f);
-        draw_cam_box_rot(fp, v3(0, 0, 0), v3(0.024f, 0.024f, 0.11f), 0, 0, 35, 38, 42);
-        draw_cam_box_rot(fp, v3(0, 0, 0.12f), v3(0.032f, 0.032f, 0.02f), 0, 0, 255, 240, 175);
-    }
-
-    if (curWpn == 0) {
-        // BARRETA DE HALF-LIFE (TAMANO REAL DETALLADA!)
-        float sw = (swingT > 0.0f) ? sinf((swingT / 0.28f) * 3.14159f) : 0.0f;
-        V3 piv = v3(0.28f + bobX - sw * 0.34f, -0.26f + bobY + sw * 0.06f, 0.46f + sw * 0.12f);
-        float pAng = -0.32f + sw * 1.15f;
-        float zAng =  0.22f + sw * 0.65f;
-
-        // Mango rojo largo, cuello curvo metalico, punta gancho plateada y base cincel
-        draw_cam_box_rot(piv, v3(0, 0.16f, 0.10f), v3(0.016f, 0.18f, 0.016f), pAng, zAng, 198, 22, 22);
-        draw_cam_box_rot(piv, v3(0, 0.35f, 0.14f), v3(0.017f, 0.045f, 0.038f), pAng, zAng, 195, 202, 212);
-        draw_cam_box_rot(piv, v3(0, 0.37f, 0.21f), v3(0.018f, 0.016f, 0.048f), pAng + 0.55f, zAng, 215, 222, 232);
-        draw_cam_box_rot(piv, v3(0, -0.04f, 0.07f), v3(0.016f, 0.04f, 0.022f), pAng, zAng, 180, 186, 196);
-    } else {
-        // PISTOLA DAYZ
-        float rec = (fireCd > 0.1f) ? 0.06f : 0.0f;
-        V3 piv = v3(0.24f + bobX, -0.21f + bobY, 0.48f - rec);
-        draw_cam_box_rot(piv, v3(0, 0.03f, 0.06f), v3(0.022f, 0.024f, 0.13f), 0, 0, 48, 52, 58);
-        draw_cam_box_rot(piv, v3(0, -0.03f, 0.0f), v3(0.020f, 0.05f, 0.03f), -0.2f, 0, 34, 36, 40);
-        if (muzzleT > 0.0f)
-            draw_cam_box_rot(piv, v3(0, 0.04f, 0.21f), v3(0.04f, 0.04f, 0.02f), 0, 0, 255, 230, 90);
-    }
-}
-
-static void render(void)
+static void render_world(void)
 {
     float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
+    gsKit_prim_quad_gouraud(gs, 0, 0, 0, hh + 35, gs->Width, 0, gs->Width, hh + 35, 0,
+        col(skyTR, skyTG, skyTB), col(skyBR, skyBG, skyBB), col(skyTR, skyTG, skyTB), col(skyBR, skyBG, skyBB));
 
-    // 1) Cielo Gouraud 24 horas + Estrellas de noche
-    gsKit_prim_quad_gouraud(
-        gs, 0, 0, 0, hh + 35, gs->Width, 0, gs->Width, hh + 35, 0,
-        col(skyTR, skyTG, skyTB), col(skyBR, skyBG, skyBB),
-        col(skyTR, skyTG, skyTB), col(skyBR, skyBG, skyBB)
-    );
-    if (sunAmt < 0.35f) {
-        u64 stCol = col(230, 235, 255);
-        for (int i = 0; i < 24; i++) {
-            float sx = (float)((hash2(i, 7) * 5) % (int)gs->Width);
-            float sy = (float)((hash2(i, 19) * 3) % (int)(hh - 20));
-            gsKit_prim_sprite(gs, sx, sy, sx + 2, sy + 2, 0, stCol);
-        }
-    }
-
-    // 2) Piso de bosque texturizado (4.5m tiles para que la linterna ilumine suave)
-    float tile = 4.5f;
-    int n = (int)(2 * ARENA / tile);
+    float tile = 5.5f;
+    int n = (int)(2 * arenaHalf / tile);
     for (int i = 0; i < n; i++) {
-        float x0 = -ARENA + i * tile, xc = x0 + tile * 0.5f;
+        float x0 = -arenaHalf + i * tile, xc = x0 + tile * 0.5f;
         for (int j = 0; j < n; j++) {
-            float z0 = -ARENA + j * tile, zc = z0 + tile * 0.5f;
-            if (frustum_skip(xc, zc, 4.5f)) continue;
+            float z0 = -arenaHalf + j * tile, zc = z0 + tile * 0.5f;
+            if (f_skip(xc, zc, 5.5f)) continue;
             V3 q[4] = {v3(x0, 0, z0), v3(x0 + tile, 0, z0), v3(x0 + tile, 0, z0 + tile), v3(x0, 0, z0 + tile)};
-            draw_world_quad(q, TEX_GRASS, ((i + j) & 1) ? 1.0f : 0.90f, 230, 235, 225);
+            draw_quad(q, floorTex, ((i + j) & 1) ? 1.0f : 0.90f, 235, 235, 235);
         }
     }
 
-    // 3) Cabanas, arboles, plantas, CJ en 3P y Zombies detallados
     nfaces = 0;
-    for (int i = 0; i < nboxes; i++) {
-        const Box *b = &boxes[i];
-        add_aabb(b->x, b->y0, b->z, b->sx, b->sz, b->y0 + b->h, b->tex, b->r, b->g, b->b, b->y0 > 0.05f);
-    }
+    for (int i = 0; i < nboxes; i++)
+        add_aabb(boxes[i].x, boxes[i].y0, boxes[i].z, boxes[i].sx, boxes[i].sz, boxes[i].y0 + boxes[i].h,
+                 boxes[i].tex, boxes[i].r, boxes[i].g, boxes[i].b, boxes[i].y0 > 0.05f);
 
-    if (!firstPerson) {
-        float spd = sqrtf(plVx * plVx + plVz * plVz);
-        draw_human(plX, plY, plZ, plYaw, walkCycle, spd, 0, 0, curWpn == 0, swingT > 0.0f, crouch);
-    }
-    for (int i = 0; i < MAX_ZOMBIES; i++) {
-        const Zombie *zm = &zombies[i];
-        if (!zm->active) continue;
-        float zspd = sqrtf(zm->vx * zm->vx + zm->vz * zm->vz);
-        draw_human(zm->x, zm->y, zm->z, zm->yaw, zm->walkPh, zspd, 1, zm->flashT > 0.0f, 0, 0, 0);
+    for (int i = 0; i < MAX_BOTS; i++) {
+        const Bot *bt = &bots[i];
+        if (!bt->active) continue;
+        int fl = (bt->flashT > 0.0f);
+        add_aabb(bt->x, 0.0f, bt->z, 0.34f, 0.25f, 1.40f, -1, fl ? 255 : 175, fl ? 255 : 55, fl ? 255 : 45, 0);
+        add_aabb(bt->x, 1.40f, bt->z, 0.22f, 0.22f, 1.88f, -1, fl ? 255 : 225, fl ? 255 : 185, fl ? 255 : 145, 0);
     }
 
     qsort(faces, nfaces, sizeof(Face), cmp_faces);
     for (int i = 0; i < nfaces; i++)
-        draw_world_quad(faces[i].v, faces[i].tex, faces[i].shade, faces[i].r, faces[i].g, faces[i].b);
+        draw_quad(faces[i].v, faces[i].tex, faces[i].shade, faces[i].r, faces[i].g, faces[i].b);
 
-    // 4) Trazador y particulas
-    if (tracerOn) {
-        V3 ca = to_cam(trA), cb = to_cam(trB);
-        if (ca.z >= NEAR_Z && cb.z >= NEAR_Z)
-            gsKit_prim_line(gs, hw + (ca.x / ca.z) * focal, hh - (ca.y / ca.z) * focal,
-                            hw + (cb.x / cb.z) * focal, hh - (cb.y / cb.z) * focal, 0, col(255, 235, 110));
+    for (int i = 0; i < MAX_TRACERS; i++) {
+        if (tracers[i].life > 0.0f) {
+            V3 ca = to_cam(tracers[i].a), cb = to_cam(tracers[i].b);
+            if (ca.z >= NEAR_Z && cb.z >= NEAR_Z)
+                gsKit_prim_line(gs, hw + (ca.x / ca.z) * focal, hh - (ca.y / ca.z) * focal,
+                                hw + (cb.x / cb.z) * focal, hh - (cb.y / cb.z) * focal, 0, col(tracers[i].r, tracers[i].g, tracers[i].b));
+        }
     }
     for (int i = 0; i < MAX_PARTS; i++) {
         if (parts[i].life > 0.0f) {
@@ -1133,50 +1086,95 @@ static void render(void)
             }
         }
     }
-
-    // 5) Arma en 1P + HUD DayZ
-    draw_fp_weapons();
-
-    if (dmgFlashT > 0.0f) {
-        u64 rd = col(220, 30, 20);
-        gsKit_prim_sprite(gs, 0, 0, gs->Width, 10, 0, rd);
-        gsKit_prim_sprite(gs, 0, gs->Height - 10, gs->Width, gs->Height, 0, rd);
-    }
-
-    u64 ch = col(255, 255, 255);
-    gsKit_prim_line(gs, hw - 6, hh, hw + 6, hh, 0, ch);
-    gsKit_prim_line(gs, hw, hh - 6, hw, hh + 6, 0, ch);
-    if (hitmarkT > 0.0f) {
-        u64 hm = col(255, 45, 45);
-        gsKit_prim_line(gs, hw - 9, hh - 9, hw - 3, hh - 3, 0, hm);
-        gsKit_prim_line(gs, hw + 3, hh - 3, hw + 9, hh - 9, 0, hm);
-        gsKit_prim_line(gs, hw - 9, hh + 9, hw - 3, hh + 3, 0, hm);
-        gsKit_prim_line(gs, hw + 3, hh + 3, hw + 9, hh + 9, 0, hm);
-    }
-
-    // Reloj 24H, Linterna y Kills arriba a la derecha
-    int hh24 = (int)dayHour, mm24 = (int)((dayHour - hh24) * 60.0f);
-    char clk[6] = {(char)('0' + hh24 / 10), (char)('0' + hh24 % 10), ':',
-                   (char)('0' + mm24 / 10), (char)('0' + mm24 % 10), '\0'};
-    draw_text(gs->Width - 135, 22, 3.0f, col(255, 220, 90), clk);
-    draw_text(gs->Width - 135, 44, 2.2f, flashlightOn ? col(255, 240, 120) : col(110, 115, 125),
-              flashlightOn ? "FL:ON" : "FL:OFF");
-    char kbuf[8] = {'K', ':', (char)('0' + (kills / 10) % 10), (char)('0' + kills % 10), '\0'};
-    draw_text(gs->Width - 135, 62, 2.2f, col(230, 80, 60), kbuf);
-
-    // Barras Vida, Hambre y Estamina abajo a la izq
-    gsKit_prim_sprite(gs, 28, gs->Height - 76, 178, gs->Height - 66, 0, col(20, 20, 20));
-    gsKit_prim_sprite(gs, 30, gs->Height - 74, 30 + 1.46f * hp, gs->Height - 68, 0, col(220, 40, 40));
-    gsKit_prim_sprite(gs, 28, gs->Height - 62, 178, gs->Height - 52, 0, col(20, 20, 20));
-    gsKit_prim_sprite(gs, 30, gs->Height - 60, 30 + 1.46f * hunger, gs->Height - 54, 0, col(230, 150, 40));
-    gsKit_prim_sprite(gs, 28, gs->Height - 48, 178, gs->Height - 40, 0, col(20, 20, 20));
-    gsKit_prim_sprite(gs, 30, gs->Height - 46, 30 + 1.46f * stam, gs->Height - 42, 0, col(60, 205, 245));
 }
 
-int main(void)
+static void render_hud(void)
 {
+    float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
+    draw_weapon();
+
+    if (zoomed && curWpn == W_AWP) {
+        u64 blk = col(0, 0, 0);
+        gsKit_prim_sprite(gs, 0, 0, hw - 135, gs->Height, 0, blk);
+        gsKit_prim_sprite(gs, hw + 135, 0, gs->Width, gs->Height, 0, blk);
+        gsKit_prim_line(gs, hw - 135, hh, hw + 135, hh, 0, blk);
+        gsKit_prim_line(gs, hw, 0, hw, gs->Height, 0, blk);
+    } else {
+        float sp = 5.0f + recoil * 50.0f;
+        u64 ch = col(80, 255, 90);
+        gsKit_prim_line(gs, hw - sp - 6, hh, hw - sp, hh, 0, ch);
+        gsKit_prim_line(gs, hw + sp, hh, hw + sp + 6, hh, 0, ch);
+        gsKit_prim_line(gs, hw, hh - sp - 6, hw, hh - sp, 0, ch);
+        gsKit_prim_line(gs, hw, hh + sp, hw, hh + sp + 6, 0, ch);
+    }
+    if (hitmarkT > 0.0f) {
+        u64 hm = col(255, 50, 50);
+        gsKit_prim_line(gs, hw - 8, hh - 8, hw - 3, hh - 3, 0, hm);
+        gsKit_prim_line(gs, hw + 3, hh - 3, hw + 8, hh - 8, 0, hm);
+        gsKit_prim_line(gs, hw - 8, hh + 8, hw - 3, hh + 3, 0, hm);
+        gsKit_prim_line(gs, hw + 3, hh + 3, hw + 8, hh + 8, 0, hm);
+    }
+
+    gsKit_prim_sprite(gs, 24, 24, 100, 100, 0, col(14, 28, 18));
+    gsKit_prim_sprite(gs, 60, 60, 64, 64, 0, col(100, 255, 130));
+    for (int i = 0; i < MAX_BOTS; i++) {
+        if (!bots[i].active) continue;
+        float dx = bots[i].x - camX, dz = bots[i].z - camZ;
+        float lx = (dx * cosY - dz * sinY) * 0.9f, ly = (dx * sinY + dz * cosY) * 0.9f;
+        if (lx > 34) lx = 34;
+        if (lx < -34) lx = -34;
+        if (ly > 34) ly = 34;
+        if (ly < -34) ly = -34;
+        gsKit_prim_sprite(gs, 62 + lx - 2, 62 - ly - 2, 62 + lx + 2, 62 - ly + 2, 0, col(255, 55, 45));
+    }
+
+    draw_text(gs->Width - 185, 24, 2.4f, col(255, 200, 45), "KILLS:");
+    draw_int(gs->Width - 100, 24, 2.4f, col(255, 255, 255), kills);
+    draw_text(gs->Width - 185, 44, 2.0f, objLoaded ? col(80, 245, 120) : col(255, 210, 60),
+              objLoaded ? "OBJ:OK" : "OBJ:NO");
+
+    gsKit_prim_sprite(gs, 24, gs->Height - 64, 175, gs->Height - 24, 0, col(18, 22, 18));
+    draw_text(34, gs->Height - 52, 3.8f, col(255, 190, 40), "+");
+    draw_int(62, gs->Height - 52, 3.8f, col(255, 190, 40), (int)hp);
+    gsKit_prim_sprite(gs, 34, gs->Height - 30, 34 + 1.3f * stam, gs->Height - 26, 0, col(60, 210, 240));
+
+    gsKit_prim_sprite(gs, gs->Width - 195, gs->Height - 64, gs->Width - 24, gs->Height - 24, 0, col(18, 22, 18));
+    draw_text(gs->Width - 182, gs->Height - 54, 2.4f, col(200, 215, 200), wNames[curWpn]);
+    draw_int(gs->Width - 82, gs->Height - 52, 3.8f, col(255, 190, 40), ammo[curWpn]);
+}
+
+static void render_menu(void)
+{
+    gsKit_prim_sprite(gs, 42, 42, 360, gs->Height - 42, 0, col(20, 26, 20));
+    draw_text(58, 58, 3.4f, col(255, 195, 45), "COUNTER-STRIKE");
+    draw_text(58, 86, 2.3f, objLoaded ? col(90, 235, 120) : col(255, 180, 60),
+              objLoaded ? "AK47.OBJ CARGADO!" : "SIN AK47.OBJ (RESPALDO)");
+
+    u64 cs = col(255, 220, 50), cn = col(210, 220, 210);
+    draw_text(62, 140, 3.0f, (menuCur == 0) ? cs : cn, (menuCur == 0) ? "> PLAY" : "  PLAY");
+    draw_text(62, 186, 2.5f, (menuCur == 1) ? cs : cn, (menuCur == 1) ? "> MAPA:" : "  MAPA:");
+    draw_text(165, 186, 2.5f, col(100, 235, 130), mapNames[mapIdx]);
+
+    draw_text(58, gs->Height - 86, 2.0f, col(175, 185, 175), "RUTA: MODELS/AK47.OBJ");
+    draw_text(58, gs->Height - 64, 2.0f, col(175, 185, 175), "X: JUGAR   IZQ/DER: MAPA");
+}
+
+static void render_pause(void)
+{
+    float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
+    gsKit_prim_sprite(gs, hw - 120, hh - 78, hw + 120, hh + 78, 0, col(20, 24, 20));
+    u64 cs = col(255, 220, 50), cn = col(210, 220, 210);
+    draw_text(hw - 95, hh - 46, 2.5f, (pauseCur == 0) ? cs : cn, (pauseCur == 0) ? "> SEGUIR" : "  SEGUIR");
+    draw_text(hw - 95, hh - 10, 2.5f, (pauseCur == 1) ? cs : cn, (pauseCur == 1) ? "> REINICIAR" : "  REINICIAR");
+    draw_text(hw - 95, hh + 26, 2.5f, (pauseCur == 2) ? cs : cn, (pauseCur == 2) ? "> MENU" : "  MENU");
+}
+
+int main(int argc, char *argv[])
+{
+    set_base_dir(argc, argv);
     SifInitRpc(0);
     pad_start();
+    load_ak47_obj();
 
     gs = gsKit_init_global();
     gs->PSM = GS_PSM_CT24;
@@ -1190,15 +1188,21 @@ int main(void)
     gsKit_init_screen(gs);
     gsKit_mode_switch(gs, GS_ONESHOT);
 
-    focal = gs->Width * 0.5f;
+    baseFocal = gs->Width * 0.5f;
+    focal = baseFocal;
     init_textures();
-    build_dayz_world();
+    load_map(mapIdx);
 
-    u64 clr = col(10, 14, 24);
+    u64 clr = col(20, 30, 50);
     while (1) {
         update();
         gsKit_clear(gs, clr);
-        render();
+        render_world();
+        if (gameState == STATE_MENU) render_menu();
+        else {
+            render_hud();
+            if (gameState == STATE_PAUSE) render_pause();
+        }
         gsKit_queue_exec(gs);
         gsKit_sync_flip(gs);
     }
