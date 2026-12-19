@@ -1,0 +1,23 @@
+name: Compilar PS2
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ps2dev/ps2dev:latest
+    steps:
+      - name: Instalar herramientas
+        run: apk add build-base git
+
+      - uses: actions/checkout@v4
+
+      - name: Compilar
+        run: make
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fps-elf
+          path: fps.elf
