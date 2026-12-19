@@ -17,7 +17,6 @@
 #define EYE_STAND   1.7f
 #define EYE_CROUCH  0.95f
 #define ARENA       40.0f
-#define JUMP_BASE   7.6f
 #define MAX_SPD     6.2f
 #define SPRINT_SPD  10.2f
 #define CROUCH_SPD  3.6f
@@ -82,7 +81,6 @@ typedef struct {
 } Face;
 
 static Box boxes[] = {
-    // Cajas originales + torre parkour + puente flotante + zonas especiales
     {10.0f,  0.0f,  10.0f, 1.5f, 3.0f, 200,  70,  60, BOX_SOLID},
     {-12.0f, 0.0f,   6.0f, 1.0f, 2.0f, 200,  70,  60, BOX_SOLID},
     {0.0f,   0.0f,  24.0f, 2.0f, 4.0f, 180, 180,  70, BOX_SOLID},
@@ -92,11 +90,11 @@ static Box boxes[] = {
     {-28.0f, 0.0f,  18.0f, 2.0f, 2.5f,  90, 200, 150, BOX_SOLID},
     {5.0f,   0.0f, -25.0f, 2.5f, 3.5f, 220, 140,  60, BOX_SOLID},
 
-    // Escalera para subir a plataforma flotante
+    // Escalera y puente flotante
     {-6.0f,  0.0f,  -2.0f, 1.2f, 0.8f, 160, 160, 170, BOX_SOLID},
     {-3.4f,  0.0f,  -2.0f, 1.2f, 1.6f, 160, 160, 170, BOX_SOLID},
     {-0.8f,  0.0f,  -2.0f, 1.2f, 2.4f, 175, 175, 185, BOX_SOLID},
-    {2.5f,   2.4f,  -2.0f, 2.2f, 0.5f, 220, 160,  50, BOX_SOLID}, // Puente flotante
+    {2.5f,   2.4f,  -2.0f, 2.2f, 0.5f, 220, 160,  50, BOX_SOLID},
 
     // Zonas interactivas (Trampolin, Curacion, Lava)
     {14.0f,  0.0f,   2.0f, 1.6f, 0.25f,  30, 210, 240, BOX_JUMPPAD},
@@ -120,14 +118,13 @@ static int crouching = 0;
 static float sinY = 0.0f, cosY = 1.0f, sinP = 0.0f, cosP = 1.0f, focal = 320.0f;
 static float hp = 100.0f, hunger = 100.0f, stamina = 100.0f;
 
-static const float gravModes[3] = { 8.5f, 22.0f, 36.0f }; // 0=Luna, 1=Normal, 2=Pesada
+static const float gravModes[3] = { 8.5f, 22.0f, 36.0f };
 static const float jumpModes[3] = { 6.0f,  7.8f, 10.2f };
 static int gravIdx = 1;
 
 static int kills = 0;
 static int padNeedsInit = 0;
 
-// Efectos de disparo y HUD
 static float fireCd = 0.0f;
 static float recoil = 0.0f;
 static float muzzleT = 0.0f;
@@ -142,9 +139,12 @@ static float tracerT = 0.0f;
 
 static u64 col(int r, int g, int b)
 {
-    if (r < 0) r = 0; if (r > 255) r = 255;
-    if (g < 0) g = 0; if (g > 255) g = 255;
-    if (b < 0) b = 0; if (b > 255) b = 255;
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
     return GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00);
 }
 
@@ -175,28 +175,36 @@ static void pad_start(void)
 
 static void init_world(void)
 {
-    // Cajas fisicas empujables y saltables
     crates[0] = (Crate){ 3.5f, 0.0f, -8.0f, 0.65f, 1.3f, 0, 0, 0, 185, 130, 65};
     crates[1] = (Crate){ 6.0f, 0.0f, -5.0f, 0.65f, 1.3f, 0, 0, 0, 185, 130, 65};
     crates[2] = (Crate){-2.5f, 0.0f, -9.0f, 0.65f, 1.3f, 0, 0, 0, 175, 115, 55};
     crates[3] = (Crate){ 8.0f, 0.0f,  4.0f, 0.75f, 1.5f, 0, 0, 0, 195, 140, 70};
 
-    // Drones enemigos moviles
     drones[0] = (Drone){ 0.0f, 2.2f,   6.0f, 0.65f,  0.0f, 2.2f,  6.0f, 0.0f, 1.6f, 6.0f, 3, 1, 0, 0};
     drones[1] = (Drone){-8.0f, 3.0f,  14.0f, 0.70f, -8.0f, 3.0f, 14.0f, 1.5f, 1.9f, 5.5f, 3, 1, 0, 0};
     drones[2] = (Drone){12.0f, 2.5f, -14.0f, 0.65f, 12.0f, 2.5f,-14.0f, 3.1f, 2.1f, 5.0f, 3, 1, 0, 0};
     drones[3] = (Drone){18.0f, 4.2f,   8.0f, 0.75f, 18.0f, 4.2f,  8.0f, 4.4f, 1.4f, 7.0f, 3, 1, 0, 0};
 
-    for (int i = 0; i < MAX_PARTS; i++) parts[i].life = 0.0f;
+    for (int i = 0; i < MAX_PARTS; i++) {
+        parts[i].life = 0.0f;
+    }
 }
 
 static void respawn(void)
 {
-    camX = 0.0f; camZ = -12.0f; footY = 0.0f;
-    vx = 0.0f; vz = 0.0f; vy = 0.0f;
-    yaw = 0.0f; pitch = 0.0f;
-    crouching = 0; curEyeH = EYE_STAND;
-    hp = 100.0f; hunger = 100.0f; stamina = 100.0f;
+    camX = 0.0f;
+    camZ = -12.0f;
+    footY = 0.0f;
+    vx = 0.0f;
+    vz = 0.0f;
+    vy = 0.0f;
+    yaw = 0.0f;
+    pitch = 0.0f;
+    crouching = 0;
+    curEyeH = EYE_STAND;
+    hp = 100.0f;
+    hunger = 100.0f;
+    stamina = 100.0f;
     dmgFlashT = 0.0f;
 }
 
@@ -212,7 +220,6 @@ static V3 to_cam(V3 p)
     return r;
 }
 
-// Recorte Sutherland-Hodgman en los 5 planos del frustum (evita bugs del GS en PS2 real)
 static int clip_plane(const V3 *in, int n, V3 *out, int plane, float limX, float limY)
 {
     if (n <= 0) return 0;
@@ -270,7 +277,9 @@ static void draw_cam_poly(const V3 *c, int n, float shade, int r, int g, int b, 
         fg = (int)(SKY_G + (gg - SKY_G) * f);
         fb = (int)(SKY_B + (bl - SKY_B) * f);
     } else {
-        fr = (int)rr; fg = (int)gg; fb = (int)bl;
+        fr = (int)rr;
+        fg = (int)gg;
+        fb = (int)bl;
     }
 
     u64 color = col(fr, fg, fb);
@@ -279,8 +288,9 @@ static void draw_cam_poly(const V3 *c, int n, float shade, int r, int g, int b, 
         sx[i] = hw + (bufB[i].x / bufB[i].z) * focal;
         sy[i] = hh - (bufB[i].y / bufB[i].z) * focal;
     }
-    for (int i = 1; i < m - 1; i++)
+    for (int i = 1; i < m - 1; i++) {
         gsKit_prim_triangle(gs, sx[0], sy[0], sx[i], sy[i], sx[i + 1], sy[i + 1], 0, color);
+    }
 }
 
 static void draw_poly(const V3 *w, int n, float shade, int r, int g, int b)
@@ -306,7 +316,9 @@ static void add_face(V3 p0, V3 p1, V3 p2, V3 p3, V3 n, float shade, int r, int g
     Face *f = &faces[nfaces++];
     f->v[0] = p0; f->v[1] = p1; f->v[2] = p2; f->v[3] = p3;
     f->shade = shade;
-    f->r = (unsigned char)r; f->g = (unsigned char)g; f->b = (unsigned char)b;
+    f->r = (unsigned char)r;
+    f->g = (unsigned char)g;
+    f->b = (unsigned char)b;
     f->distSq = dx * dx + dy * dy + dz * dz;
 }
 
@@ -330,7 +342,9 @@ static void spawn_sparks(float x, float y, float z, int count, int r, int g, int
 {
     for (int i = 0; i < MAX_PARTS && count > 0; i++) {
         if (parts[i].life <= 0.0f) {
-            parts[i].x = x; parts[i].y = y; parts[i].z = z;
+            parts[i].x = x;
+            parts[i].y = y;
+            parts[i].z = z;
             parts[i].vx = ((rand() % 200) - 100) * 0.07f;
             parts[i].vy = (rand() % 100) * 0.08f + 1.5f;
             parts[i].vz = ((rand() % 200) - 100) * 0.07f;
@@ -347,31 +361,37 @@ static float ray_box(V3 orig, V3 dir, float minx, float maxx, float miny, float 
 {
     float tmin = 0.0f, tmax = 90.0f;
 
-    if (fabsf(dir.x) < 1e-6f) { if (orig.x < minx || orig.x > maxx) return -1.0f; }
-    else {
+    if (fabsf(dir.x) < 1e-6f) {
+        if (orig.x < minx || orig.x > maxx) return -1.0f;
+    } else {
         float inv = 1.0f / dir.x;
-        float t1 = (minx - orig.x) * inv, t2 = (maxx - orig.x) * inv;
-        if (t1 > t2) { float t = t1; t1 = t2; t2 = t; }
+        float t1 = (minx - orig.x) * inv;
+        float t2 = (maxx - orig.x) * inv;
+        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
         if (t1 > tmin) tmin = t1;
         if (t2 < tmax) tmax = t2;
         if (tmin > tmax) return -1.0f;
     }
 
-    if (fabsf(dir.y) < 1e-6f) { if (orig.y < miny || orig.y > maxy) return -1.0f; }
-    else {
+    if (fabsf(dir.y) < 1e-6f) {
+        if (orig.y < miny || orig.y > maxy) return -1.0f;
+    } else {
         float inv = 1.0f / dir.y;
-        float t1 = (miny - orig.y) * inv, t2 = (maxy - orig.y) * inv;
-        if (t1 > t2) { float t = t1; t1 = t2; t2 = t; }
+        float t1 = (miny - orig.y) * inv;
+        float t2 = (maxy - orig.y) * inv;
+        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
         if (t1 > tmin) tmin = t1;
         if (t2 < tmax) tmax = t2;
         if (tmin > tmax) return -1.0f;
     }
 
-    if (fabsf(dir.z) < 1e-6f) { if (orig.z < minz || orig.z > maxz) return -1.0f; }
-    else {
+    if (fabsf(dir.z) < 1e-6f) {
+        if (orig.z < minz || orig.z > maxz) return -1.0f;
+    } else {
         float inv = 1.0f / dir.z;
-        float t1 = (minz - orig.z) * inv, t2 = (maxz - orig.z) * inv;
-        if (t1 > t2) { float t = t1; t1 = t2; t2 = t; }
+        float t1 = (minz - orig.z) * inv;
+        float t2 = (maxz - orig.z) * inv;
+        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
         if (t1 > tmin) tmin = t1;
         if (t2 < tmax) tmax = t2;
         if (tmin > tmax) return -1.0f;
@@ -390,7 +410,7 @@ static void shoot(void)
     V3 dir  = v3(sinY * cosP, sinP, cosY * cosP);
 
     float bestT = 80.0f;
-    int hitKind = 0; // 0=nada/piso, 1=caja, 2=crate, 3=drone
+    int hitKind = 0;
     int hitIdx = -1;
 
     if (dir.y < -1e-4f) {
@@ -419,7 +439,6 @@ static void shoot(void)
 
     V3 hitP = v3(orig.x + dir.x * bestT, orig.y + dir.y * bestT, orig.z + dir.z * bestT);
 
-    // Origen visual del trazador en el canon del arma en mundo
     V3 rightW = v3(cosY, 0.0f, -sinY);
     tracerA = v3(camX + dir.x * 0.65f + rightW.x * 0.22f,
                  camY + dir.y * 0.65f - 0.16f,
@@ -476,7 +495,8 @@ static void collide_player(float pHeight)
         float minz = b->z - b->s - PR, maxz = b->z + b->s + PR;
         if (camX > minx && camX < maxx && camZ > minz && camZ < maxz) {
             float dl = camX - minx, dr = maxx - camX, dd = camZ - minz, du = maxz - camZ;
-            float m = dl; int k = 0;
+            float m = dl;
+            int k = 0;
             if (dr < m) { m = dr; k = 1; }
             if (dd < m) { m = dd; k = 2; }
             if (du < m) { k = 3; }
@@ -497,7 +517,8 @@ static void collide_player(float pHeight)
             c->vx += vx * 0.55f;
             c->vz += vz * 0.55f;
             float dl = camX - minx, dr = maxx - camX, dd = camZ - minz, du = maxz - camZ;
-            float m = dl; int k = 0;
+            float m = dl;
+            int k = 0;
             if (dr < m) { m = dr; k = 1; }
             if (dd < m) { m = dd; k = 2; }
             if (du < m) { k = 3; }
@@ -552,7 +573,6 @@ static void update_crates_and_drones(float gAccel)
         if (c->z > ARENA - c->s)  { c->z = ARENA - c->s;  c->vz = -c->vz * 0.4f; }
         if (c->z < -ARENA + c->s) { c->z = -ARENA + c->s; c->vz = -c->vz * 0.4f; }
 
-        // Colision simple de crate con cajas estaticas
         for (int j = 0; j < NBOX; j++) {
             const Box *b = &boxes[j];
             float bTop = b->y0 + b->h;
@@ -573,14 +593,20 @@ static void update_crates_and_drones(float gAccel)
                 }
             }
         }
-        if (c->y < 0.0f) { c->y = 0.0f; c->vy = 0.0f; }
+        if (c->y < 0.0f) {
+            c->y = 0.0f;
+            c->vy = 0.0f;
+        }
     }
 
     for (int i = 0; i < MAX_DRONES; i++) {
         Drone *d = &drones[i];
         if (!d->active) {
             d->respawnT -= DT;
-            if (d->respawnT <= 0.0f) { d->active = 1; d->hp = 3; }
+            if (d->respawnT <= 0.0f) {
+                d->active = 1;
+                d->hp = 3;
+            }
             continue;
         }
         d->phase += d->speed * DT;
@@ -596,7 +622,10 @@ static void update_crates_and_drones(float gAccel)
             parts[i].x += parts[i].vx * DT;
             parts[i].y += parts[i].vy * DT;
             parts[i].z += parts[i].vz * DT;
-            if (parts[i].y < 0.05f) { parts[i].y = 0.05f; parts[i].vy *= -0.3f; }
+            if (parts[i].y < 0.05f) {
+                parts[i].y = 0.05f;
+                parts[i].vy *= -0.3f;
+            }
         }
     }
 }
@@ -645,7 +674,6 @@ static void update(void)
     if (pitch > 1.4f) pitch = 1.4f;
     if (pitch < -1.4f) pitch = -1.4f;
 
-    // Estamina y velocidad
     int moving = (fabsf(lx) > 0.05f || fabsf(ly) > 0.05f);
     int canSprint = sprint && !crouching && moving && stamina > 2.0f;
     if (canSprint) stamina -= 26.0f * DT;
@@ -693,7 +721,6 @@ static void update(void)
         onGround = 1;
     }
 
-    // Zonas especiales
     if (onGround && footY <= g + 0.05f) {
         if (padType == BOX_JUMPPAD) {
             vy = jumpModes[gravIdx] * 1.95f;
@@ -711,7 +738,6 @@ static void update(void)
 
     camY = footY + curEyeH;
 
-    // Balanceo de arma y temporizadores
     float horizSpd = sqrtf(vx * vx + vz * vz);
     if (onGround && horizSpd > 0.4f) walkBob += DT * horizSpd * 1.7f;
 
@@ -721,21 +747,27 @@ static void update(void)
     if (muzzleT > 0.0f) muzzleT -= DT;
     if (hitmarkT > 0.0f) hitmarkT -= DT;
     if (dmgFlashT > 0.0f) dmgFlashT -= DT;
-    if (tracerT > 0.0f) tracerT -= DT; else tracerOn = 0;
+    if (tracerT > 0.0f) tracerT -= DT;
+    else tracerOn = 0;
 
-    sinY = sinf(yaw); cosY = cosf(yaw);
-    sinP = sinf(pitch); cosP = cosf(pitch);
+    sinY = sinf(yaw);
+    cosY = cosf(yaw);
+    sinP = sinf(pitch);
+    cosP = cosf(pitch);
 
     if (fire && fireCd <= 0.0f) shoot();
 
     update_crates_and_drones(gAccel);
 
-    // Supervivencia (hambre + curacion)
     hunger -= (100.0f / 180.0f) * DT;
     if (eat) hunger += 30.0f;
     if (hunger > 100.0f) hunger = 100.0f;
-    if (hunger <= 0.0f) { hunger = 0.0f; hp -= 2.0f * DT; }
-    else if (hunger > 50.0f && hp < 100.0f) hp += 1.0f * DT;
+    if (hunger <= 0.0f) {
+        hunger = 0.0f;
+        hp -= 2.0f * DT;
+    } else if (hunger > 50.0f && hp < 100.0f) {
+        hp += 1.0f * DT;
+    }
     if (hp > 100.0f) hp = 100.0f;
     if (hp <= 0.0f) respawn();
 }
@@ -747,7 +779,6 @@ static void draw_cam_box(float cx, float cy, float cz, float sx, float sy, float
     float y0 = cy - sy, y1 = cy + sy;
     float z0 = cz - sz, z1 = cz + sz;
 
-    // Arriba, izquierda, frente (suficiente para viewmodel en mano derecha)
     q[0] = v3(x0, y1, z0); q[1] = v3(x1, y1, z0); q[2] = v3(x1, y1, z1); q[3] = v3(x0, y1, z1);
     draw_cam_poly(q, 4, 1.0f, r, g, b, 0);
     q[0] = v3(x0, y0, z1); q[1] = v3(x0, y0, z0); q[2] = v3(x0, y1, z0); q[3] = v3(x0, y1, z1);
@@ -762,10 +793,9 @@ static void draw_weapon(void)
     float by = -0.22f + sinf(walkBob) * 0.014f;
     float bz = 0.54f - recoil;
 
-    // Canon, cuerpo y nucleo energetico
-    draw_cam_box(bx, by + 0.02f, bz + 0.22f, 0.025f, 0.025f, 0.14f, 95, 105, 120);
-    draw_cam_box(bx, by,         bz,         0.045f, 0.055f, 0.18f, 55,  62,  74);
-    draw_cam_box(bx, by + 0.045f,bz + 0.02f, 0.022f, 0.018f, 0.12f, 255, 160, 40);
+    draw_cam_box(bx, by + 0.02f,  bz + 0.22f, 0.025f, 0.025f, 0.14f,  95, 105, 120);
+    draw_cam_box(bx, by,          bz,         0.045f, 0.055f, 0.18f,  55,  62,  74);
+    draw_cam_box(bx, by + 0.045f, bz + 0.02f, 0.022f, 0.018f, 0.12f, 255, 160,  40);
 
     if (muzzleT > 0.0f) {
         V3 f[3];
@@ -787,7 +817,6 @@ static void bar(float x, float y, float w, float h, float frac, int r, int g, in
 
 static void render(void)
 {
-    // 1) Piso en cuadros con frustum clipping seguro
     int n = (int)(2 * ARENA / TILE);
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < n; j++) {
@@ -802,7 +831,6 @@ static void render(void)
         }
     }
 
-    // 2) Geometria 3D ordenada (cajas, crates, drones)
     nfaces = 0;
     for (int i = 0; i < NBOX; i++) {
         const Box *b = &boxes[i];
@@ -825,7 +853,6 @@ static void render(void)
     for (int i = 0; i < nfaces; i++)
         draw_poly(faces[i].v, 4, faces[i].shade, faces[i].r, faces[i].g, faces[i].b);
 
-    // 3) Trazador laser y particulas 3D proyectadas
     float hw = gs->Width * 0.5f, hh = gs->Height * 0.5f;
     if (tracerOn) {
         V3 ca = to_cam(tracerA), cb = to_cam(tracerB);
@@ -850,10 +877,8 @@ static void render(void)
         }
     }
 
-    // 4) Arma en primera persona
     draw_weapon();
 
-    // 5) Flash rojo de dano en los bordes de la tele
     if (dmgFlashT > 0.0f) {
         u64 red = col(230, 30, 20);
         gsKit_prim_sprite(gs, 0, 0, gs->Width, 10, 0, red);
@@ -862,7 +887,6 @@ static void render(void)
         gsKit_prim_sprite(gs, gs->Width - 10, 0, gs->Width, gs->Height, 0, red);
     }
 
-    // 6) Mira dinamica + hitmarker
     float spread = 4.0f + sqrtf(vx * vx + vz * vz) * 0.7f + recoil * 50.0f;
     u64 white = col(255, 255, 255);
     gsKit_prim_line(gs, hw - spread - 6, hh, hw - spread, hh, 0, white);
@@ -879,12 +903,10 @@ static void render(void)
         gsKit_prim_line(gs, hw + 3, hh + 3, hw + 9, hh + 9, 0, hm);
     }
 
-    // 7) HUD: Vida (rojo), Hambre (naranja), Estamina (celeste)
     bar(36, gs->Height - 82, 160, 8, hp / 100.0f, (hp < 30.0f) ? 255 : 220, 40, 40);
     bar(36, gs->Height - 66, 160, 8, hunger / 100.0f, 230, 150, 40);
     bar(36, gs->Height - 50, 160, 6, stamina / 100.0f, 50, 200, 240);
 
-    // Arriba izq: Nivel de gravedad (1=Luna, 2=Normal, 3=Alta) y bajas (pips amarillos)
     for (int i = 0; i < 3; i++) {
         u64 c = (i <= gravIdx) ? col(40, 220, 255) : col(45, 55, 65);
         gsKit_prim_sprite(gs, 36 + i * 18, 28, 50 + i * 18, 38, 0, c);
@@ -924,3 +946,5 @@ int main(void)
         gsKit_sync_flip(gs);
     }
     return 0;
+}
+// FIN DEL ARCHIVO
